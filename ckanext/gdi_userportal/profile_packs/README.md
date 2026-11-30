@@ -192,14 +192,19 @@ The file of `healthdcat_r8` is **generated** from R8's cardinality rules, never 
 
 ```
 conformance/healthdcat_r8_fields.yaml     R8 property label -> the CKAN fields that carry it (hand-written),
-                                          and `classes`: what R8's SHACL shapes make mandatory on a
-                                          distribution and a dataset series (applicable legislation)
+                                          and `classes`: what the SHACL shapes make mandatory on a
+                                          distribution (access URL, applicable legislation) and a dataset
+                                          series (applicable legislation, description, title)
 conformance/healthdcat_r8.json            generated: the properties that are Mandatory per layer, and `classes`
 ```
 
-R8's cardinality rules cover the dataset only. The distribution and series rules come from
-`:Distribution_Shape` and `:DatasetSeries_Shape` of the R8 SHACL files, which are identical in the public,
-restricted and non-public shapes, so they have no layer. The build copies them as they are.
+R8's cardinality rules cover the dataset only. The distribution and series rules are the properties with a
+minimum cardinality of 1 in the class tables of the R8 specification, which two layers of SHACL shapes give
+together: R8's own `:Distribution_Shape` and `:DatasetSeries_Shape` require only the applicable legislation, and
+the DCAT-AP 3.0.0 shapes that R8 extends require the access URL of a distribution and the title and description of
+a series. They are identical in the public, restricted and non-public shapes, so they have no layer. The build
+copies them as they are. The DCAT-AP shapes also warn about a series that no dataset refers to; that is only
+recommended, so it is not a rule.
 
 ```
 python3 profile_packs/conformance_build.py --rules path/to/healthdcat-cardinality-rules.json [--check]

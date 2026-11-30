@@ -74,8 +74,17 @@ def test_a_record_that_is_neither_a_dataset_nor_a_series_is_rejected():
         run_action(dataset(type="showcase"), BOTH, {"id": "one"})
 
 
-def test_a_dataset_series_is_judged_on_its_applicable_legislation_and_has_no_access_layer():
-    ok, _ = run_action(dataset(type="dataset_series", applicable_legislation=["http://data.europa.eu/eli/reg/2025/327/oj"]), BOTH, {"id": "one"})
+def test_a_dataset_series_is_judged_on_its_mandatory_properties_and_has_no_access_layer():
+    ok, _ = run_action(
+        dataset(
+            type="dataset_series",
+            title="A series",
+            notes="What the series holds",
+            applicable_legislation=["http://data.europa.eu/eli/reg/2025/327/oj"],
+        ),
+        BOTH,
+        {"id": "one"},
+    )
     bad, _ = run_action(dataset(type="dataset_series"), BOTH, {"id": "one"})
 
     assert (ok["type"], ok["access_layer"], ok["distributions"]) == ("dataset_series", None, [])
@@ -206,7 +215,7 @@ def test_the_report_action_lists_what_does_not_conform():
     assert entry["name"] == "two"
     assert "access rights is missing" in entry["reason"]
     (distribution,) = result["profiles"]["healthdcat_r8"]["distributions"]["items"]
-    assert (distribution["dataset"], distribution["missing"]) == ("one", ["applicable legislation"])
+    assert (distribution["dataset"], distribution["missing"]) == ("one", ["access URL", "applicable legislation"])
     toolkit.get_action.assert_called_once_with("package_search")
 
 

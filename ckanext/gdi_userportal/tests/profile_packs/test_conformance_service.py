@@ -31,7 +31,13 @@ SOURCES = {R8_SOURCE: "healthdcat_r8", GDI_SOURCE: "gdi_current", PLAIN_SOURCE: 
 
 
 def resource(rid="r1", uri=None, law=True, **fields):
-    record = {"id": rid, "name_translated": {"en": f"Resource {rid}"}, "url": f"https://example.org/{rid}", **fields}
+    record = {
+        "id": rid,
+        "name_translated": {"en": f"Resource {rid}"},
+        "url": f"https://example.org/{rid}",
+        "access_url": [f"https://example.org/{rid}/access"],
+        **fields,
+    }
     if uri:
         record["uri"] = uri
     if law:
@@ -48,7 +54,14 @@ def dataset(name="one", source=None, **fields):
 
 
 def series(name="ser", source=None, **fields):
-    record = {"id": f"id-{name}", "name": name, "title": name.title(), "type": "dataset_series", "applicable_legislation": LAW}
+    record = {
+        "id": f"id-{name}",
+        "name": name,
+        "title": name.title(),
+        "type": "dataset_series",
+        "notes_translated": {"en": f"The series {name}"},
+        "applicable_legislation": LAW,
+    }
     record.update(fields)
     if source:
         record["extras"] = [{"key": "harvest_source_id", "value": source}]
@@ -398,11 +411,11 @@ def test_a_profile_without_rules_has_none():
     assert service.rules_for("gdi_current") is None
 
 
-def test_r8_makes_applicable_legislation_mandatory_for_distributions_and_series():
+def test_r8_makes_two_properties_mandatory_for_distributions_and_three_for_series():
     classes = service.rules_for("healthdcat_r8")["classes"]
 
-    assert [rule["property"] for rule in classes["distribution"]["mandatory"]] == ["applicable legislation"]
-    assert [rule["property"] for rule in classes["series"]["mandatory"]] == ["applicable legislation"]
+    assert [rule["property"] for rule in classes["distribution"]["mandatory"]] == ["access URL", "applicable legislation"]
+    assert [rule["property"] for rule in classes["series"]["mandatory"]] == ["applicable legislation", "description", "title"]
 
 
 def test_the_main_profile_defaults_to_the_first_enabled_one():

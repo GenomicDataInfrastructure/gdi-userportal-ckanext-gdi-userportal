@@ -303,30 +303,69 @@ def test_the_file_records_which_rules_it_was_generated_from(r8_rules):
 
 LAW = ["http://data.europa.eu/eli/reg/2025/327/oj"]
 
+# A distribution and a dataset series with every property that the class tables of R8 make mandatory (minimum
+# cardinality 1): two for a distribution, three for a dataset series.
+COMPLETE = {
+    "distribution": {"applicable_legislation": LAW, "access_url": ["https://example.org/access"]},
+    "series": {
+        "applicable_legislation": LAW,
+        "title_translated": {"en": "A series"},
+        "notes_translated": {"en": "What the series holds"},
+    },
+}
+# The property label and the field that fills it, per class.
+CLASS_PROPERTIES = {
+    "distribution": {"access URL": "access_url", "applicable legislation": "applicable_legislation"},
+    "series": {
+        "applicable legislation": "applicable_legislation",
+        "description": "notes_translated",
+        "title": "title_translated",
+    },
+}
+
 
 def evaluate_class(conformance, r8_rules, record, kind, profiles=("healthdcat_r8",), rules=None):
     return conformance.evaluate_class(record, list(profiles), rules or {"healthdcat_r8": r8_rules}, kind)["profiles"]["healthdcat_r8"]
 
 
-@pytest.mark.parametrize("kind", ["distribution", "series"])
-def test_a_distribution_or_series_with_applicable_legislation_conforms(conformance, r8_rules, kind):
-    result = evaluate_class(conformance, r8_rules, {"applicable_legislation": LAW}, kind)
+@pytest.mark.parametrize("kind, mandatory", [("distribution", 2), ("series", 3)])
+def test_a_distribution_or_series_with_every_mandatory_property_conforms(conformance, r8_rules, kind, mandatory):
+    result = evaluate_class(conformance, r8_rules, COMPLETE[kind], kind)
 
-    assert result == {"conformant": True, "mandatory": 1, "missing": []}
+    assert result == {"conformant": True, "mandatory": mandatory, "missing": []}
+
+
+def test_the_mandatory_properties_are_those_of_the_class_tables_of_the_specification(r8_rules):
+    """Both the R8 shapes and the DCAT-AP 3.0.0 shapes it extends count: R8's own only ask for the legislation."""
+    by_kind = {kind: {rule["property"] for rule in body["mandatory"]} for kind, body in r8_rules["classes"].items()}
+
+    assert by_kind == {kind: set(properties) for kind, properties in CLASS_PROPERTIES.items()}
 
 
 @pytest.mark.parametrize("kind", ["distribution", "series"])
 @pytest.mark.parametrize("value", [None, "", [], [""], "[]", [{}], "  "])
-def test_a_distribution_or_series_without_applicable_legislation_names_what_is_missing(conformance, r8_rules, kind, value):
-    result = evaluate_class(conformance, r8_rules, {"applicable_legislation": value}, kind)
+def test_a_distribution_or_series_without_a_mandatory_property_names_what_is_missing(conformance, r8_rules, kind, value):
+    for label, field in CLASS_PROPERTIES[kind].items():
+        result = evaluate_class(conformance, r8_rules, {**COMPLETE[kind], field: value}, kind)
 
-    assert result["conformant"] is False
-    assert missing(result) == {"applicable legislation"}
+        assert result["conformant"] is False
+        assert missing(result) == {label}
+
+
+def test_an_empty_distribution_or_series_misses_every_mandatory_property(conformance, r8_rules):
+    for kind, properties in CLASS_PROPERTIES.items():
+        assert missing(evaluate_class(conformance, r8_rules, {}, kind)) == set(properties)
+
+
+def test_the_title_and_the_description_of_a_series_may_come_from_the_core_fields(conformance, r8_rules):
+    record = {"applicable_legislation": LAW, "title": "An old title", "notes": "An old description"}
+
+    assert evaluate_class(conformance, r8_rules, record, "series")["conformant"] is True
 
 
 def test_the_class_rules_do_not_depend_on_an_access_layer(conformance, r8_rules):
     for rights in (PUBLIC, RESTRICTED, NON_PUBLIC, None, "nonsense"):
-        record = {"access_rights": rights, "applicable_legislation": LAW}
+        record = {**COMPLETE["distribution"], "access_rights": rights}
         assert evaluate_class(conformance, r8_rules, record, "distribution")["conformant"] is True
 
 
@@ -367,8 +406,8 @@ def test_the_class_rules_name_fields_of_the_r8_schemas(generator, r8_rules):
     }
     named = lambda kind: {field for rule in r8_rules["classes"][kind]["mandatory"] for field in rule["fields"]}  # noqa: E731
 
-    assert named("distribution") - resource_fields == set()
-    assert named("series") - series_fields == set()
+    assert named("distribution") - resource_fields - CORE_FIELDS == set()
+    assert named("series") - series_fields - CORE_FIELDS == set()
 
 
 def test_the_shipped_file_has_exactly_the_distribution_and_series_classes(r8_rules):

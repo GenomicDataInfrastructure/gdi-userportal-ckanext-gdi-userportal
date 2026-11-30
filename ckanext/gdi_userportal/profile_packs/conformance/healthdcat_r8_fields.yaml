@@ -26,21 +26,37 @@ properties:
   provenance: [provenance]
   type: [dcat_type]
 
-# R8's cardinality rules describe the dataset only. For the other classes the mandatory properties are those
-# of R8's SHACL shapes (:Distribution_Shape and :DatasetSeries_Shape in r8-spec/shapes/*-shapes.ttl). They are the
-# same in the public, restricted and non-public shapes, so they are not per access layer. A sample
-# (adms:sample) and an analytics distribution (healthdcatap:analytics) are dcat:Distribution too: the shapes apply
-# the distribution shape to them, and the profile stores them as resources.
+# R8's cardinality rules describe the dataset only. For the other classes the mandatory properties are the ones
+# with a minimum cardinality of 1 in the class tables of the R8 specification. They come from two layers of SHACL
+# shapes, which together give that table:
+#   - R8's own shapes (:Distribution_Shape and :DatasetSeries_Shape in r8-spec/shapes/*-shapes.ttl) require only
+#     the applicable legislation;
+#   - the DCAT-AP 3.0.0 shapes that R8 extends (r8-spec/dcat-ap-base/shapes-3.0.0.ttl) require the access URL of a
+#     distribution and the title and the description of a dataset series.
+# They are the same in the public, restricted and non-public shapes, so they are not per access layer. The
+# DCAT-AP shapes also warn about a series that no dataset refers to (dcat:inSeries); the specification only
+# recommends that, so it is not listed. A sample (adms:sample) and an analytics distribution
+# (healthdcatap:analytics) are dcat:Distribution too: the shapes apply the distribution shape to them, and the
+# profile stores them as resources.
 classes:
   distribution:
-    source: "SHACL :Distribution_Shape"
+    source: "SHACL R8 :Distribution_Shape and DCAT-AP 3.0.0 :Distribution_Shape"
     properties:
+      access URL:
+        cardinality: "1..*"
+        fields: [access_url]
       applicable legislation:
         cardinality: "1..*"
         fields: [applicable_legislation]
   series:
-    source: "SHACL :DatasetSeries_Shape"
+    source: "SHACL R8 :DatasetSeries_Shape and DCAT-AP 3.0.0 :DatasetSeries_Shape"
     properties:
       applicable legislation:
         cardinality: "1..*"
         fields: [applicable_legislation]
+      description:
+        cardinality: "1..*"
+        fields: [notes_translated, notes]
+      title:
+        cardinality: "1..*"
+        fields: [title_translated, title]

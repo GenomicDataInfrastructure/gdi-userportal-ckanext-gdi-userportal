@@ -265,8 +265,15 @@
   },
   "classes": {
     "distribution": {
-      "source": "SHACL :Distribution_Shape",
+      "source": "SHACL R8 :Distribution_Shape and DCAT-AP 3.0.0 :Distribution_Shape",
       "mandatory": [
+        {
+          "property": "access URL",
+          "cardinality": "1..*",
+          "fields": [
+            "access_url"
+          ]
+        },
         {
           "property": "applicable legislation",
           "cardinality": "1..*",
@@ -277,13 +284,29 @@
       ]
     },
     "series": {
-      "source": "SHACL :DatasetSeries_Shape",
+      "source": "SHACL R8 :DatasetSeries_Shape and DCAT-AP 3.0.0 :DatasetSeries_Shape",
       "mandatory": [
         {
           "property": "applicable legislation",
           "cardinality": "1..*",
           "fields": [
             "applicable_legislation"
+          ]
+        },
+        {
+          "property": "description",
+          "cardinality": "1..*",
+          "fields": [
+            "notes_translated",
+            "notes"
+          ]
+        },
+        {
+          "property": "title",
+          "cardinality": "1..*",
+          "fields": [
+            "title_translated",
+            "title"
           ]
         }
       ]
