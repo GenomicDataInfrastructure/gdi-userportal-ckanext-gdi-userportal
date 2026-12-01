@@ -316,6 +316,19 @@ def test_schema_xml_is_read_with_its_fields_dynamic_fields_and_copy_fields(solr,
     assert {"string", "text", "date"} <= base.field_types
 
 
+def test_the_status_of_a_harvest_source_is_not_indexed(solr, base):
+    # ckanext-harvest indexes the JSON of the last job (up to 20 gather and 20 object errors) into "status". The
+    # catch-all dynamic field would index it as one string term, and Solr rejects a term over 32766 bytes.
+    assert base.dynamic_fields["*"]["indexed"] is True
+    assert base.fields["status"]["indexed"] is False
+
+
+def test_the_status_field_is_not_a_leftover_when_the_core_is_synced(solr, base):
+    live = solr.SolrSchema(fields={"status": dict(base.fields["status"])}, field_types=set(base.field_types))
+
+    assert "status" not in solr.leftovers(base, live)
+
+
 # -- the difference with a running core --------------------------------------------------------------
 
 
