@@ -21,8 +21,18 @@ from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from ckanext.gdi_userportal import profile_visibility as visibility  # noqa: E402
+from ckanext.gdi_userportal.profile_packs import prune  # noqa: E402
+from ckanext.gdi_userportal.profile_packs.generator import ProfileError  # noqa: E402
 
 R8_SOURCE, GDI_SOURCE, PLAIN_SOURCE, OTHER_SOURCE = "src-r8", "src-gdi", "src-plain", "src-other"
+
+
+@pytest.fixture(autouse=True)
+def fresh_table_cache():
+    # the table answers are cached per process; every test here has its own database
+    prune.reset_table_cache()
+    yield
+    prune.reset_table_cache()
 
 
 @pytest.fixture
@@ -31,7 +41,10 @@ def session():
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE harvest_source (id TEXT, title TEXT, active BOOLEAN, config TEXT)"))
         connection.execute(
-            text("CREATE TABLE harvest_object (package_id TEXT, harvest_source_id TEXT, current BOOLEAN, gathered TEXT)")
+            text(
+                "CREATE TABLE harvest_object (package_id TEXT, harvest_source_id TEXT, current BOOLEAN, "
+                "gathered TEXT, import_finished TEXT)"
+            )
         )
         for source_id, title, config in (
             (R8_SOURCE, "R8", json.dumps({"metadata_profile": "healthdcat_r8", "rdf_format": "text/turtle"})),
@@ -43,16 +56,19 @@ def session():
                 text("INSERT INTO harvest_source VALUES (:id, :title, 1, :config)"),
                 {"id": source_id, "title": title, "config": config},
             )
-        for package_id, source_id, current, gathered in (
-            ("pkg-r8", R8_SOURCE, 1, "2026-02"),
-            ("pkg-gdi", GDI_SOURCE, 1, "2026-02"),
-            ("pkg-plain", PLAIN_SOURCE, 1, "2026-02"),
-            ("pkg-moved", R8_SOURCE, 0, "2026-01"),
-            ("pkg-moved", GDI_SOURCE, 1, "2026-02"),
+        for package_id, source_id, current, gathered, imported in (
+            ("pkg-r8", R8_SOURCE, 1, "2026-02", "2026-02-01"),
+            ("pkg-gdi", GDI_SOURCE, 1, "2026-02", "2026-02-01"),
+            ("pkg-plain", PLAIN_SOURCE, 1, "2026-02", "2026-02-01"),
+            ("pkg-moved", R8_SOURCE, 0, "2026-01", "2026-01-01"),
+            ("pkg-moved", GDI_SOURCE, 1, "2026-02", "2026-02-01"),
+            # two current objects: the one CKAN's harvest extension indexes is the latest import, not the latest gather
+            ("pkg-two-current", R8_SOURCE, 1, "2026-03", "2026-01-01"),
+            ("pkg-two-current", GDI_SOURCE, 1, "2026-01", "2026-02-01"),
         ):
             connection.execute(
-                text("INSERT INTO harvest_object VALUES (:p, :s, :c, :g)"),
-                {"p": package_id, "s": source_id, "c": current, "g": gathered},
+                text("INSERT INTO harvest_object VALUES (:p, :s, :c, :g, :i)"),
+                {"p": package_id, "s": source_id, "c": current, "g": gathered, "i": imported},
             )
     with Session(engine) as db:
         yield db
@@ -61,16 +77,27 @@ def session():
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        (None, []),
-        ("", []),
+        (None, ["gdi_current"]),
+        ("", ["gdi_current"]),
+        ("   ", ["gdi_current"]),
         ("gdi_current", ["gdi_current"]),
         ("healthdcat_r8 gdi_current", ["healthdcat_r8", "gdi_current"]),
         ("healthdcat_r8,gdi_current", ["healthdcat_r8", "gdi_current"]),
         (["a", " b "], ["a", "b"]),
     ],
 )
-def test_the_enabled_profiles_are_read_from_the_option(raw, expected):
+def test_the_enabled_profiles_are_read_as_the_generator_reads_them(raw, expected):
     assert visibility.enabled_profiles(raw) == expected
+
+
+def test_a_duplicated_profile_is_an_error_as_it_is_for_the_generator():
+    with pytest.raises(ProfileError):
+        visibility.enabled_profiles("gdi_current gdi_current")
+
+
+@pytest.mark.parametrize("raw, is_set", [(None, False), ("", False), (" \t", False), ("gdi_current", True)])
+def test_the_option_is_set_only_when_it_names_a_profile(raw, is_set):
+    assert visibility.option_is_set(raw) is is_set
 
 
 def test_the_source_of_a_retired_profile_is_hidden(session):
@@ -82,8 +109,9 @@ def test_nothing_is_hidden_when_the_profile_is_enabled(session):
     assert visibility.hidden_source_ids(session, ["healthdcat_r8"]) == [GDI_SOURCE]
 
 
-def test_nothing_is_hidden_when_no_profiles_are_configured(session):
-    assert visibility.hidden_source_ids(session, []) == []
+def test_with_no_enabled_profile_every_source_that_names_one_is_hidden(session):
+    # configured_profiles never returns an empty list; this is the lower layer's own answer
+    assert sorted(visibility.hidden_source_ids(session, [])) == sorted([R8_SOURCE, GDI_SOURCE])
 
 
 def test_a_dataset_of_a_hidden_source_is_hidden(session):
@@ -97,6 +125,12 @@ def test_other_datasets_are_not_hidden(session, package):
 
 def test_the_current_harvest_object_decides_which_source_a_dataset_belongs_to(session):
     assert visibility.package_source_id(session, "pkg-moved") == GDI_SOURCE
+
+
+def test_the_latest_import_decides_among_two_current_objects_as_the_harvest_extension_does(session):
+    assert visibility.package_source_id(session, "pkg-two-current") == GDI_SOURCE
+    assert visibility.is_hidden(session, ["gdi_current"], "pkg-two-current") is False
+    assert visibility.is_hidden(session, ["healthdcat_r8"], "pkg-two-current") is True
 
 
 def test_a_deployment_without_harvest_hides_nothing():

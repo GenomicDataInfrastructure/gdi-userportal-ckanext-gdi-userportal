@@ -11,6 +11,7 @@ import functools
 import json
 
 from ckan.plugins import toolkit
+from ckanext.gdi_userportal import profile_visibility
 from ckanext.gdi_userportal.profile_packs import conformance as profile_conformance
 from ckanext.gdi_userportal.profile_packs import generator as profile_generator
 from ckanext.gdi_userportal.logic.action.translation_utils import (
@@ -193,7 +194,7 @@ def gdi_metadata_profile_conformance(context, data_dict) -> dict:
             {"id": [f"Conformance is only computed for datasets, not for type '{dataset.get('type')}'"]}
         )
 
-    enabled = profile_generator.parse_profiles(toolkit.config.get(profile_generator.OPTION_PROFILES))
+    enabled = profile_visibility.configured_profiles(toolkit.config)
     main = (toolkit.config.get(profile_generator.OPTION_MAIN_PROFILE) or "").strip() or enabled[0]
     result = profile_conformance.evaluate(
         dataset, enabled, {name: _conformance_rules(name) for name in enabled}

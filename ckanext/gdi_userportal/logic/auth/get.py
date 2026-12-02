@@ -14,13 +14,37 @@ def package_show(next_auth, context, data_dict=None):
     '''
     A dataset of a harvest source whose metadata profile is not enabled is not found, except for sysadmins
     (see profile_visibility). The harvester and the indexer skip authorisation (ignore_auth) and see everything.
+
+    The check runs for every call that names a dataset, whether through ``context['package']`` or only through
+    ``data_dict['id']``: resource views reach this function with the id alone. A call that names no dataset
+    is left to CKAN.
     '''
-    package = context.get('package')
-    if package is not None and not authz.is_sysadmin(context.get('user')):
-        enabled = profile_visibility.enabled_profiles(toolkit.config.get(profile_visibility.ENABLED_PROFILES_OPTION))
-        if profile_visibility.is_hidden(model.Session, enabled, package.id):
-            raise toolkit.ObjectNotFound(toolkit._('Dataset not found'))
+    if authz.is_sysadmin(context.get('user')):
+        return next_auth(context, data_dict)
+    package_id = _package_id(context, data_dict)
+    if package_id is not None and profile_visibility.is_hidden(
+        model.Session, profile_visibility.configured_profiles(toolkit.config), package_id
+    ):
+        raise toolkit.ObjectNotFound(toolkit._('Dataset not found'))
     return next_auth(context, data_dict)
+
+
+def _package_id(context, data_dict):
+    """The id of the dataset the call is about, or None when it names none.
+
+    A reference that does not resolve is "not found" here, the same answer CKAN gives: it is never passed on
+    as if there were nothing to check.
+    """
+    package = context.get('package')
+    if package is not None:
+        return package.id
+    reference = (data_dict or {}).get('id')
+    if not reference:
+        return None
+    package = model.Package.get(reference)
+    if package is None:
+        raise toolkit.ObjectNotFound(toolkit._('Dataset not found'))
+    return package.id
 
 
 @toolkit.chained_auth_function
