@@ -1643,11 +1643,10 @@ def test_before_dataset_index_indexes_the_relations_and_roles_of_a_relationship_
 
 def test_the_landing_page_and_type_are_flattened_after_the_extras_are_parsed_into_lists():
     plugin_instance = plugin.GdiUserPortalPlugin()
+    assert "dcat_type" in plugin_instance._dcatap_fields_to_normalize
 
     result = plugin_instance.before_dataset_index(
         {"extras_dcat_type": json.dumps(["http://example.org/t1", "http://example.org/t2"])}
-        if "dcat_type" in plugin_instance._dcatap_fields_to_normalize
-        else {"dcat_type": ["http://example.org/t1", "http://example.org/t2"]}
     )
 
     assert result["dcat_type"] == "http://example.org/t1"
