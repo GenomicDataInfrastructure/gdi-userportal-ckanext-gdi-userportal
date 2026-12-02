@@ -13,6 +13,7 @@ import io
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from conftest import PACKAGE_DIR, PACKS_DIR, load_module
 
 SCHEMA_XML = PACKAGE_DIR.parents[1] / "solr" / "schema.xml"
@@ -185,9 +186,26 @@ def test_a_solr_type_that_schema_xml_does_not_define_is_reported(solr, base):
     assert problems and "no_such_type" in problems[0]
 
 
-def test_the_solr_key_is_not_a_scheming_key_that_the_generator_rejects(generator):
-    # the generator copies unknown keys of a field untouched, so a pack may carry a solr block
-    assert "solr" not in generator.build_schema(["gdi_current"]).schema["dataset_fields"][0]
+def test_a_solr_block_of_a_pack_field_reaches_the_generated_dataset_yaml_and_overrides_the_derived_field(
+    generator, solr, base, tmp_path
+):
+    root = tmp_path / "packs"
+    for kind in ("packs", "fragments"):
+        (root / kind).mkdir(parents=True)
+    (root / "packs" / "synthetic.yaml").write_text(
+        yaml.safe_dump({"name": "synthetic", "fragments": ["frag"], "rdf_profiles": ["rdf_a"], "redefines": []})
+    )
+    stamp = {"field_name": "stamp", "label": "Stamp", "preset": "datetime_flex", "solr": {"type": "date", "store": True}}
+    (root / "fragments" / "frag.yaml").write_text(yaml.safe_dump({"dataset_fields": [stamp]}))
+
+    build = generator.build_schema(["synthetic"], root)
+    generator.write_outputs(build, "synthetic", tmp_path / "out")
+    written = yaml.safe_load((tmp_path / "out" / "dataset.yaml").read_text(encoding="utf-8"))["dataset_fields"]
+
+    (field_in_yaml,) = [f for f in written if f["field_name"] == "stamp"]
+    assert field_in_yaml["solr"] == {"type": "date", "store": True}
+    assert solr.solr_settings(field_in_yaml) == {"name": "stamp", "type": "date", "indexed": True, "stored": True, "multiValued": False}
+    assert solr.check(base, written) == []
 
 
 def test_schema_xml_is_read_with_its_fields_dynamic_fields_and_copy_fields(solr, base):

@@ -128,6 +128,16 @@ def test_the_profile_of_the_harvest_source_is_the_one_that_applies():
     assert set(result["profiles"]) == {"healthdcat_r8", "gdi_current"}  # the answer for every profile stays complete
 
 
+def test_a_source_whose_profile_is_not_enabled_leaves_the_action_nothing_to_check():
+    record = dataset(extras=[{"key": "harvest_source_id", "value": "s1"}])
+
+    with mock.patch.object(get_module, "_source_profiles", lambda ids: {"s1": "healthdcat_r8"}):
+        result, _ = run_action(record, {"ckanext.dcat.metadata_profiles": "gdi_current"}, {"id": "one"})
+
+    assert result["applicable_profiles"] == []
+    assert (result["basis"], result["source_profile"]) == ("source", "healthdcat_r8")
+
+
 def test_the_action_answers_for_every_enabled_profile_and_names_the_main_one():
     result, _ = run_action({**dataset(), **non_public_dataset()}, BOTH, {"id": "one"})
 
