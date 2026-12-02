@@ -10,7 +10,9 @@ SPDX-License-Identifier: Apache-2.0
 {% block resource_item_title %}
   {{ super() }}
   {%- set indicator = h.gdi_resource_conformance(pkg, res) -%}
-  {%- if indicator %}
+  {%- if indicator and indicator.error %}
+    <span class="badge bg-light text-dark ms-1"><i class="fa fa-question-circle" aria-hidden="true"></i> {{ _('Conformance unavailable') }}</span>
+  {%- elif indicator %}
     {%- set kind_labels = {'distribution': _('Distribution'), 'sample': _('Sample'), 'analytics': _('Analytics')} %}
     <span class="badge bg-secondary ms-1">{{ kind_labels[indicator.kind] }}</span>
     {%- for profile in indicator.failing %}
