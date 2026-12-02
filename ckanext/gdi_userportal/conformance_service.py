@@ -23,6 +23,7 @@ import json
 import logging
 from collections.abc import Mapping
 
+from ckanext.gdi_userportal import profile_visibility
 from ckanext.gdi_userportal.profile_packs import conformance as profile_conformance
 from ckanext.gdi_userportal.profile_packs import generator as profile_generator
 
@@ -76,7 +77,7 @@ def _rules(names) -> dict:
 
 def enabled_profiles(config) -> list:
     """The profiles the deployment enables; ``gdi_current`` alone when the option is unset."""
-    return profile_generator.parse_profiles(config.get(profile_generator.OPTION_PROFILES))
+    return profile_visibility.configured_profiles(config)
 
 
 def main_profile(config, enabled) -> str:

@@ -271,10 +271,9 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
 
     def before_dataset_search(self, search_params):
         # the datasets of a harvest source whose metadata profile is not enabled are not found
-        enabled = profile_visibility.enabled_profiles(
-            toolkit.config.get(profile_visibility.ENABLED_PROFILES_OPTION)
+        search_params = profile_visibility.hide_from_search(
+            search_params, model.Session, profile_visibility.configured_profiles(toolkit.config)
         )
-        search_params = profile_visibility.hide_from_search(search_params, model.Session, enabled)
 
         extras = search_params.get("extras") or {}
         raw_min = extras.get(TEMPORAL_MIN_PARAM)
@@ -949,6 +948,12 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
     # IConfigurable
     def configure(self, config):
         setup_opentelemetry()
+        if not profile_visibility.option_is_set(config.get(profile_visibility.ENABLED_PROFILES_OPTION)):
+            log.warning(
+                "%s is not set: only the default profile is treated as enabled, so the datasets of harvest "
+                "sources naming any other profile are hidden. Set it when the profile generator has not written it.",
+                profile_visibility.ENABLED_PROFILES_OPTION,
+            )
 
     # IMiddleware
     def make_middleware(self, app, config):

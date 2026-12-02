@@ -423,8 +423,16 @@ def test_retiring_r8_prunes_the_fields_only_r8_defines_and_spares_the_shared_ext
 def test_retiring_gdi_current_prunes_what_only_it_defines(generator):
     retired = generator.retired_fields(["healthdcat_r8"])
 
-    assert set(retired["dataset_fields"]) == GDI_ONLY
+    assert set(retired["dataset_fields"]) == GDI_ONLY - {"license_id"}
     assert set(retired["resource_fields"]) == GDI_ONLY_RESOURCE
+
+
+def test_a_ckan_core_column_is_not_reported_as_an_orphaned_field(generator):
+    """license_id is a column of the package table, not an extra: nothing can be pruned for it."""
+    retired = generator.retired_fields(["healthdcat_r8"])
+
+    assert "license_id" in generator.CORE_DATASET_FIELDS
+    assert "license_id" not in retired["dataset_fields"]
 
 
 @pytest.mark.parametrize("profiles", [["gdi_current", "healthdcat_r8"], ["healthdcat_r8", "gdi_current"]])
