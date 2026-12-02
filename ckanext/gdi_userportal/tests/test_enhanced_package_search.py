@@ -4,7 +4,7 @@
 
 from unittest.mock import MagicMock, patch
 
-from ckanext.gdi_userportal.logic.action.get import enhanced_package_search
+from ckanext.gdi_userportal.logic.action.get import enhanced_package_search, enhanced_package_show
 
 def _package_search_side_effect(min_value=None, max_value=None, main_result=None):
     def _side_effect(context, query):
@@ -38,7 +38,7 @@ def _call(data_dict, min_value=None, max_value=None, main_result=None):
         return_value={},
     ), patch(
         "ckanext.gdi_userportal.logic.action.get.replace_package",
-        side_effect=lambda package, translations, lang: package,
+        side_effect=lambda package, translations, lang, **kwargs: package,
     ):
         result = enhanced_package_search({}, data_dict)
     return result, package_search
@@ -271,3 +271,31 @@ def test_get_enhanced_package_search_translates_results_and_facet_items():
     )
 
     _assert_search_labels_resolved(result, requested_terms)
+
+
+def _package_row_and_show(action, package):
+    """The result of an action that translates one dataset, with the translation layer's lookups answered empty."""
+    package_action = MagicMock(return_value=package)
+    with patch("ckanext.gdi_userportal.logic.action.get.toolkit.get_action", return_value=package_action), patch(
+        "ckanext.gdi_userportal.logic.action.get.get_request_language", return_value="en"
+    ), patch("ckanext.gdi_userportal.logic.action.get.get_translations", return_value={}):
+        return action({}, {"id": package["name"]})
+
+
+def test_a_search_row_is_not_given_the_schema_fields_it_has_no_value_for():
+    package = {"name": "x", "type": "dataset", "title": "T"}
+    search_result = {"results": [dict(package)], "count": 1, "search_facets": {}}
+    package_search = MagicMock(return_value=search_result)
+    with patch("ckanext.gdi_userportal.logic.action.get.toolkit.get_action", return_value=package_search), patch(
+        "ckanext.gdi_userportal.logic.action.get.get_request_language", return_value="en"
+    ), patch("ckanext.gdi_userportal.logic.action.get.get_translations", return_value={}):
+        row = enhanced_package_search({}, {"q": "x"})["results"][0]
+
+    assert row["title"] == "T"
+    assert "publisher" not in row and "provenance" not in row and "access_rights" not in row
+
+
+def test_a_dataset_as_the_show_gives_it_has_every_schema_field():
+    shown = _package_row_and_show(enhanced_package_show, {"name": "x", "type": "dataset", "title": "T"})
+
+    assert shown["publisher"] == [] and shown["provenance"] is None and shown["access_rights"] is None

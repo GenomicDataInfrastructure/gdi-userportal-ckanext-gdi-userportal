@@ -63,8 +63,9 @@ def enhanced_package_search(context, data_dict) -> dict:
     values_to_translate = collect_search_values_to_translate(result)
     lang = get_request_language()
     translations = get_translations(values_to_translate, lang=lang)
+    # a row keeps the keys its record has; only enhanced_package_show gives every schema field a key (fill_absent)
     result["results"] = [
-        replace_package(package, translations, lang=lang)
+        replace_package(package, translations, lang=lang, fill_absent=False)
         for package in result["results"]
     ]
     if "search_facets" in result.keys():
