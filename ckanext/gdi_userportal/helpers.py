@@ -172,7 +172,7 @@ def profile_conformance(record: dict[str, Any] | None) -> dict[str, Any] | None:
     """The conformance of a dataset or dataset series to the metadata profiles it comes from.
 
     For the dataset, series and search pages; see ``conformance_service.page_indicator``. None when there is
-    nothing to show; never raises.
+    nothing to show, ``{"error": True}`` when it cannot be computed; never raises.
     """
     return conformance_service.page_indicator(record, tk.config, _source_profiles)
 
@@ -180,7 +180,8 @@ def profile_conformance(record: dict[str, Any] | None) -> dict[str, Any] | None:
 def resource_conformance(dataset: dict[str, Any] | None, resource: dict[str, Any] | None) -> dict[str, Any] | None:
     """The same for one distribution of ``dataset``, labelled sample or analytics where it is one.
 
-    See ``conformance_service.resource_indicator``. None when there is nothing to show; never raises.
+    See ``conformance_service.resource_indicator``. None when there is nothing to show, ``{"error": True}`` when it
+    cannot be computed; never raises.
     """
     return conformance_service.resource_indicator(dataset, resource, tk.config, _source_profiles)
 

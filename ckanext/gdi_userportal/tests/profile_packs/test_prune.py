@@ -28,6 +28,14 @@ def prune():
     return load_module("profile_pack_prune", PACKS_DIR / "prune.py")
 
 
+@pytest.fixture(autouse=True)
+def fresh_table_cache(prune):
+    # every test has its own database, so the per-process table answers are forgotten around each one
+    prune.reset_table_cache()
+    yield
+    prune.reset_table_cache()
+
+
 @pytest.fixture
 def session():
     engine = create_engine("sqlite://")

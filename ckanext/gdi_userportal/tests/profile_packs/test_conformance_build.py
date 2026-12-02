@@ -158,7 +158,11 @@ def test_the_mapping_that_ships_has_an_entry_for_every_property_the_file_lists(r
 
 
 @pytest.mark.skipif(
-    not os.environ.get("HEALTHDCAT_RULES_JSON"), reason="set HEALTHDCAT_RULES_JSON to the R8 cardinality rules file"
+    not os.environ.get("HEALTHDCAT_RULES_JSON"),
+    reason=(
+        "NOT RUN: the R8 cardinality rules file is not in this repository. Set HEALTHDCAT_RULES_JSON to its path "
+        "to check that the committed conformance file is what the real rules produce. Until then this is open."
+    ),
 )
 def test_the_committed_file_is_what_the_real_rules_produce(conformance_build):
     rules = Path(os.environ["HEALTHDCAT_RULES_JSON"])

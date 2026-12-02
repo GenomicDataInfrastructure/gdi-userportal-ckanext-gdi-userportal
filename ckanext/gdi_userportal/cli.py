@@ -8,8 +8,11 @@ CLI commands for GDI User Portal CKAN extension.
 
 import click
 import json
+import logging
 import os
 from datetime import datetime
+
+log = logging.getLogger(__name__)
 
 
 @click.group()
@@ -321,11 +324,15 @@ def prune(delete, yes):
             search.rebuild(package_id=orphan.package_id)
         except Exception as error:  # the data is already pruned; say which documents are stale
             failed.append(orphan.name)
+            log.exception("prune could not reindex dataset %s (%s)", orphan.name, orphan.package_id)
             click.echo(click.style(f"  could not reindex {orphan.name}: {error}", fg="yellow"))
     if failed:
         click.echo(click.style("Run `ckan search-index rebuild` to refresh the index.", fg="yellow"))
-    else:
-        click.echo(f"Reindexed {len(orphans)} dataset(s).")
+        # The extras are gone, so the run is not a success, but the exit code must say the index is stale.
+        raise click.ClickException(
+            f"{len(failed)} of {len(orphans)} dataset(s) could not be reindexed: {', '.join(failed)}"
+        )
+    click.echo(f"Reindexed {len(orphans)} dataset(s).")
 
 
 @profiles.command("conformance")
@@ -340,12 +347,14 @@ def conformance(profile, as_json):
     """
     from ckan.plugins import toolkit
     from ckanext.gdi_userportal import conformance_service
+    from ckanext.gdi_userportal.logic.action.get import conformance_report_for
 
     try:
         site_user = toolkit.get_action("get_site_user")({"ignore_auth": True}, {})
-        report = toolkit.get_action("gdi_metadata_profile_conformance_report")(
-            {"user": site_user["name"]}, {"profile": profile} if profile else {}
-        )
+        context = {"user": site_user["name"]}
+        toolkit.check_access("gdi_metadata_profile_conformance_report", context, {})
+        # the whole catalogue, not the capped list the action returns
+        report = conformance_report_for(context, profile, max_items=None)
     except toolkit.ValidationError as error:
         raise click.ClickException("; ".join(f"{key}: {message}" for key, message in error.error_summary.items()))
 

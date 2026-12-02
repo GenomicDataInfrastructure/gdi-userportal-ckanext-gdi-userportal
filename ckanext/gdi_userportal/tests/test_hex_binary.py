@@ -15,7 +15,7 @@ def test_a_hexadecimal_digest_is_stored_in_lower_case(value, expected):
 
 @pytest.mark.parametrize("value", [None, "", missing])
 def test_nothing_is_left_as_it_is(value):
-    assert gdi_hex_binary(value) is value or gdi_hex_binary(value) == value
+    assert gdi_hex_binary(value) is value
 
 
 @pytest.mark.parametrize("value", ["xyz", "abc", "12 34", "0x1234", "g0"])

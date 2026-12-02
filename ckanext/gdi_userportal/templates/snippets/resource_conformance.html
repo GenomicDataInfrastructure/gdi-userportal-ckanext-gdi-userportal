@@ -12,7 +12,11 @@ pkg - the dataset the distribution belongs to.
 res - the distribution.
 -#}
 {%- set indicator = h.gdi_resource_conformance(pkg, res) -%}
-{%- if indicator %}
+{%- if indicator and indicator.error %}
+  <section class="profile-conformance mb-3" aria-label="{{ _('Metadata profile conformance') }}">
+    <p class="small text-muted mb-0"><i class="fa fa-question-circle" aria-hidden="true"></i> {{ _('Conformance unavailable') }}</p>
+  </section>
+{%- elif indicator %}
   {%- set kind_labels = {'distribution': _('Distribution'), 'sample': _('Sample distribution'), 'analytics': _('Analytics distribution')} %}
   <section class="profile-conformance mb-3" aria-label="{{ _('Metadata profile conformance') }}">
     <p class="mb-1">
