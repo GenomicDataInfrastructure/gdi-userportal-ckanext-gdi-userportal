@@ -13,6 +13,7 @@ These need CKAN and this extension importable, but no database and no running CK
 Without CKAN the module is skipped. The prune command runs against SQLite.
 """
 
+import logging
 from types import SimpleNamespace
 from unittest import mock
 
@@ -205,13 +206,25 @@ def test_delete_with_nothing_to_prune_does_not_ask_or_touch_anything(db):
     rebuild.assert_not_called()
 
 
-def test_a_failed_reindex_is_reported_but_the_delete_stands(db):
-    result, _ = prune(db, ["--delete", "--yes"], rebuild=mock.MagicMock(side_effect=RuntimeError("solr down")))
+def test_a_failed_reindex_is_logged_and_fails_the_command_but_the_delete_stands(db, caplog):
+    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.cli"):
+        result, _ = prune(db, ["--delete", "--yes"], rebuild=mock.MagicMock(side_effect=RuntimeError("solr down")))
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert keys(db) == ["guid", "related_resource"]
     assert "could not reindex ds-one: solr down" in result.output
     assert "ckan search-index rebuild" in result.output
+    assert "1 of 1 dataset(s) could not be reindexed: ds-one" in result.output
+    logged = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert any("ds-one" in record.getMessage() for record in logged)
+
+
+def test_a_reindex_that_works_for_every_dataset_exits_zero(db):
+    result, rebuild = prune(db, ["--delete", "--yes"])
+
+    assert result.exit_code == 0
+    assert "Reindexed 1 dataset(s)." in result.output
+    rebuild.assert_called_once_with(package_id="p1")
 
 
 def test_a_failed_delete_rolls_back_and_fails(db):
