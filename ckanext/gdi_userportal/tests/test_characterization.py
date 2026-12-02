@@ -264,3 +264,77 @@ def test_the_corpus_has_no_e_mail_address_outside_the_example_domains():
     ]
 
     assert not outside, f"{len(outside)} e-mail address(es) outside example.org and example.com in the corpus"
+
+
+# -- the marks of the recorded fields ----------------------------------------------------------------
+
+# The agents of the recorded fields, as the agent-marked field or subfield that holds them (the golden test strips
+# these keys, so the marks are pinned here).
+RECORDED_AGENTS = ("creator", "publisher", "qualified_attribution", "was_generated_by")
+
+
+def _marked(field, key):
+    """Whether the field, or one of its repeating subfields at any depth, carries the key."""
+    return bool(field.get(key)) or any(_marked(sub, key) for sub in field.get("repeating_subfields") or [])
+
+
+def test_every_recorded_field_the_schema_has_is_translated_and_the_agents_are_agents():
+    schema = generator.build_schema(["gdi_current"]).schema
+    dataset = {field["field_name"]: field for field in schema["dataset_fields"]}
+    resource = {field["field_name"]: field for field in schema["resource_fields"]}
+
+    untranslated = [name for name in RECORDED_PACKAGE_LIST if name in dataset and not _marked(dataset[name], "translate")]
+    untranslated += [
+        f"resource {name}" for name in RECORDED_RESOURCE_LIST if name in resource and not _marked(resource[name], "translate")
+    ]
+    not_agents = [name for name in RECORDED_AGENTS if not _marked(dataset[name], "agent")]
+
+    assert untranslated == []
+    assert not_agents == []
+
+
+# -- the free text ----------------------------------------------------------------------------------
+
+# Solr copies extras_*, res_extras_* and vocab_* into ``text`` itself (solr/schema.xml, copyField), so the copies
+# that the document still has reach it whatever the plugin does. The copies the indexing drops are not copied by
+# anyone: what they gave the free text has to be in the free text the plugin writes now. Exceptions, on purpose:
+# the copies of a field marked ``text: false`` (out of the free text), JSON syntax (braces, keys, quotes: not text),
+# and the empty values and "None" that indexing drops.
+
+
+def _copied_strings(value):
+    if isinstance(value, str) and value.strip()[:1] in ("[", "{"):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _copied_strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _copied_strings(item)]
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text and text != "None" else []
+    return []
+
+
+def _text_false(fields):
+    return {field["field_name"] for field in fields if schema_fields.solr_options(field).get("text") is False}
+
+
+TEXT_FALSE_KEYS = {"extras_" + name for name in _text_false(SCHEMAS["dataset"]) | _text_false(SCHEMAS["dataset_series"])}
+TEXT_FALSE_KEYS |= {"res_extras_" + name for name in _text_false(RESOURCE_FIELDS)}
+
+
+@pytest.mark.parametrize("record", DATASETS, ids=NAMES)
+def test_the_free_text_keeps_what_the_dropped_extras_copies_gave_it(record):
+    document = _index(record)
+    text = set(document.get("text") or [])
+    dropped = [
+        key
+        for key in record["index_output"]
+        if key.startswith(("extras_", "res_extras_")) and key not in document and key not in TEXT_FALSE_KEYS
+    ]
+    given = [string for key in dropped for string in _copied_strings(record["index_output"][key])]
+
+    assert [string for string in given if string not in text] == []
