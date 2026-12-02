@@ -6,7 +6,6 @@
 import json
 import os
 from datetime import datetime
-from urllib.parse import quote
 from dateutil.parser import isoparse
 import ckan.plugins as plugins
 import ckan.plugins.toolkit as toolkit
@@ -375,15 +374,6 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
                 return [parsed]
 
         return []
-
-    def _parse_json_if_possible(self, value):
-        if not isinstance(value, str):
-            return value
-
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            return value
 
     def _labels_of(self, terms):
         """The labels of the terms. A failed lookup is tried once more; the second failure is raised."""
