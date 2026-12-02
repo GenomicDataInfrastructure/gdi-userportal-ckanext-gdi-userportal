@@ -195,6 +195,53 @@ def test_schema_xml_is_read_with_its_fields_dynamic_fields_and_copy_fields(solr,
     assert {"string", "text", "date"} <= base.field_types
 
 
+def test_every_attribute_of_a_schema_xml_field_is_kept_with_booleans_as_json_booleans(solr, base):
+    # replace-field replaces the whole definition: indexed_ts keeps its default and omitNorms its flag
+    assert base.fields["indexed_ts"]["default"] == "NOW"
+    assert base.fields["indexed_ts"]["stored"] is True
+    omit = [name for name, attributes in base.fields.items() if attributes.get("omitNorms") is True]
+    assert omit and all(base.fields[name]["omitNorms"] is True for name in omit)
+    assert all(isinstance(value, bool) for attributes in base.fields.values() for key, value in attributes.items() if key in ("multiValued", "indexed", "stored", "docValues", "required", "omitNorms"))
+
+
+def solr_style(spec):
+    """A field as Solr reports it: the attributes, without those that hold their default."""
+    defaults = {"multiValued": False, "indexed": True, "stored": True, "docValues": False, "required": False}
+    return {key: value for key, value in spec.items() if defaults.get(key, object()) != value}
+
+
+@pytest.mark.parametrize("packs", PACKS, ids="+".join)
+def test_a_plan_applied_to_the_core_leaves_nothing_to_plan(solr, base, generator, packs):
+    fields = generator.build_schema(packs).schema["dataset_fields"]
+    wanted = solr.wanted_schema(base, fields)
+    # an older core that stores nothing: every field and dynamic field differs in stored only
+    live = solr.SolrSchema(
+        fields={name: {**solr_style(spec), "stored": False} for name, spec in base.fields.items()},
+        dynamic_fields={name: {**solr_style(spec), "stored": False} for name, spec in base.dynamic_fields.items()},
+        copy_fields=list(base.copy_fields),
+        field_types=set(base.field_types),
+    )
+    commands, problems = solr.plan(wanted, live)
+    assert problems == [] and commands
+
+    for command, spec in commands:
+        if command.endswith("copy-field"):
+            live.copy_fields.append((spec["source"], spec["dest"]))
+        else:
+            group = live.dynamic_fields if "dynamic" in command else live.fields
+            group[spec["name"]] = solr_style(spec)
+    assert solr.plan(wanted, live) == ([], [])
+
+
+def test_a_replace_sends_the_whole_definition_of_the_field(solr, base):
+    wanted = solr.SolrSchema(fields={"indexed_ts": base.fields["indexed_ts"]}, field_types=set(base.field_types))
+    live = solr.SolrSchema(fields={"indexed_ts": {"name": "indexed_ts", "type": "date", "stored": False}}, field_types=set(base.field_types))
+    commands, _ = solr.plan(wanted, live)
+
+    assert commands == [("replace-field", base.fields["indexed_ts"])]
+    assert commands[0][1]["default"] == "NOW"
+
+
 # -- the difference with a running core --------------------------------------------------------------
 
 

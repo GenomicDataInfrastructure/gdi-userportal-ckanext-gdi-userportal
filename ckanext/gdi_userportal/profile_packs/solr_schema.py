@@ -75,18 +75,16 @@ class SolrSchema:
     field_types: set = dataclasses.field(default_factory=set)
 
 
-def _boolean(value):
-    if isinstance(value, str):
-        return value.strip().lower() == "true"
-    return bool(value)
+def _solr_value(key: str, value: str):
+    """An attribute value as the Schema API takes it: 'true' and 'false' are JSON booleans, a default stays text."""
+    if key != "default" and value in ("true", "false"):
+        return value == "true"
+    return value
 
 
 def _attributes(element) -> dict:
-    spec = {"name": element.get("name"), "type": element.get("type")}
-    for key in ("multiValued", "indexed", "stored", "docValues", "required"):
-        if element.get(key) is not None:
-            spec[key] = _boolean(element.get(key))
-    return spec
+    """Every attribute of a schema.xml element. replace-field replaces the whole definition, so none may be dropped."""
+    return {key: _solr_value(key, value) for key, value in element.attrib.items()}
 
 
 def parse_schema_xml(path) -> SolrSchema:
