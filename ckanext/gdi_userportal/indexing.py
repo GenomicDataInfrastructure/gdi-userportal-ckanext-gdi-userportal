@@ -60,12 +60,17 @@ def _decode(value: Any) -> Any:
     return value
 
 
+def _is_empty(value: Any) -> bool:
+    """Whether a value holds nothing: None, an empty text, an empty list or object. 0 and False are values."""
+    return value is None or (isinstance(value, (str, list, tuple, Mapping)) and len(value) == 0)
+
+
 def values_of(value: Any) -> List[Any]:
     """The values of a subfield: one, a list, or a JSON text holding a list. Empty values are left out."""
     value = _decode(value)
     if isinstance(value, (list, tuple)):
-        return [item for item in value if item]
-    return [value] if value else []
+        return [item for item in value if not _is_empty(item)]
+    return [] if _is_empty(value) else [value]
 
 
 def _strings(node: Any) -> List[str]:
@@ -86,7 +91,7 @@ def _leaf(node: Any) -> List[Any]:
         return [value for item in node for value in _leaf(item)]
     if isinstance(node, Mapping):
         return _strings(node.get("name"))
-    return [node] if node else []
+    return [] if _is_empty(node) else [node]
 
 
 def _collect(node: Any, path: Tuple[str, ...]) -> List[Any]:
@@ -186,7 +191,7 @@ def keep_one_value(document: dict, field: Mapping) -> dict:
     value = _decode(document.get(name))
     if not isinstance(value, (list, tuple)):
         return document
-    values = [str(item) for item in value if item]
+    values = [str(item) for item in value if not _is_empty(item)]
     if options.get("all_values") and values:
         document[options["all_values"]] = list(dict.fromkeys(values))
     if values:
@@ -271,34 +276,31 @@ def merge_translated_keywords(document: dict, field: Mapping) -> dict:
     return document
 
 
-def normalise_all(document: dict, fields: Iterable[Mapping]) -> dict:
+def apply_all(document: dict, fields: Iterable[Mapping], fn) -> dict:
+    """Run ``fn(document, field)`` for every named field of the schema, in the order of the schema."""
     for field in _named(fields):
-        normalise(document, field)
+        fn(document, field)
     return document
+
+
+def normalise_all(document: dict, fields: Iterable[Mapping]) -> dict:
+    return apply_all(document, fields, normalise)
 
 
 def canonicalise_uris_all(document: dict, fields: Iterable[Mapping]) -> dict:
-    for field in _named(fields):
-        canonicalise_uris(document, field)
-    return document
+    return apply_all(document, fields, canonicalise_uris)
 
 
 def merge_translated_keywords_all(document: dict, fields: Iterable[Mapping]) -> dict:
-    for field in _named(fields):
-        merge_translated_keywords(document, field)
-    return document
+    return apply_all(document, fields, merge_translated_keywords)
 
 
 def flatten_all(document: dict, fields: Iterable[Mapping]) -> dict:
-    for field in _named(fields):
-        flatten(document, field)
-    return document
+    return apply_all(document, fields, flatten)
 
 
 def keep_one_value_all(document: dict, fields: Iterable[Mapping]) -> dict:
-    for field in _named(fields):
-        keep_one_value(document, field)
-    return document
+    return apply_all(document, fields, keep_one_value)
 
 
 FREE_TEXT_FIELD = "text"

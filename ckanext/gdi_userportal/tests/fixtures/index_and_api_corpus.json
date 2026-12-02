@@ -158,11 +158,11 @@
        "agent": [
         {
          "country": [],
-         "email": "mihai.netea@radboudumc.nl",
+         "email": "person1@example.org",
          "identifier": [
           "https://ega-archive.org/dacs/EGAC00001001143"
          ],
-         "name": "Mihai Netea",
+         "name": "Example person 1",
          "publisher_note": "",
          "type": {
           "count": null,
@@ -380,11 +380,11 @@
        "agent": [
         {
          "country": [],
-         "email": "mihai.netea@radboudumc.nl",
+         "email": "person1@example.org",
          "identifier": [
           "https://ega-archive.org/dacs/EGAC00001001143"
          ],
-         "name": "Mihai Netea",
+         "name": "Example person 1",
          "publisher_note": "",
          "type": {
           "count": null,
@@ -579,11 +579,11 @@
       "agent": [
        {
         "country": [],
-        "email": "mihai.netea@radboudumc.nl",
+        "email": "person1@example.org",
         "identifier": [
          "https://ega-archive.org/dacs/EGAC00001001143"
         ],
-        "name": "Mihai Netea",
+        "name": "Example person 1",
         "publisher_note": {
          "en": "",
          "nl": ""
@@ -759,11 +759,11 @@
       "agent": [
        {
         "country": [],
-        "email": "mihai.netea@radboudumc.nl",
+        "email": "person1@example.org",
         "identifier": [
          "https://ega-archive.org/dacs/EGAC00001001143"
         ],
-        "name": "Mihai Netea",
+        "name": "Example person 1",
         "publisher_note": "{\"en\": \"\", \"nl\": \"\"}",
         "type": "",
         "uri": "",
@@ -925,11 +925,11 @@
       "agent": [
        {
         "country": [],
-        "email": "mihai.netea@radboudumc.nl",
+        "email": "person1@example.org",
         "identifier": [
          "https://ega-archive.org/dacs/EGAC00001001143"
         ],
-        "name": "Mihai Netea",
+        "name": "Example person 1",
         "publisher_note": "{\"en\": \"\", \"nl\": \"\"}",
         "type": "",
         "uri": "",
@@ -961,7 +961,7 @@
     "version": null,
     "version_notes": "{\"en\": \"\", \"nl\": \"\"}",
     "vocab_qualified_attribution_agent_name": [
-     "Mihai Netea"
+     "Example person 1"
     ]
    },
    "name": "300-obese-cohort-gut-microbiome-data",

@@ -71,6 +71,16 @@ RDF_PROFILE_ENTRY_POINT_GROUP = "ckan.rdf.profiles"
 # header key (``scheming_version``, ``form_languages``, ...) and merges as a whole.
 FIELD_SECTIONS = ("dataset_fields", "resource_fields")
 
+# CKAN's own dataset keys: the columns of the package table and the keys CKAN builds itself. A pack that
+# defines one of them (license_id, for one) stores it in that column, not as an extra, so retiring the
+# pack orphans nothing. Kept as a literal because this module runs before CKAN is loaded.
+CORE_DATASET_FIELDS = frozenset({
+    "author", "author_email", "creator_user_id", "extras", "groups", "id", "license_id", "maintainer",
+    "maintainer_email", "metadata_created", "metadata_modified", "name", "notes", "owner_org", "private",
+    "relationships_as_object", "relationships_as_subject", "resources", "state", "tags", "title", "type",
+    "url", "version",
+})
+
 # Schemas that do not vary per profile; they stay static files.
 STATIC_SCHEMAS = ("ckanext.gdi_userportal:scheming/schemas/dataset_series_multilingual.yaml",)
 
@@ -579,8 +589,9 @@ def retired_fields(enabled, root=PACK_ROOT):
 
     Returns ``{"dataset_fields": {field: [pack, ...]}, "resource_fields": {...}}``. A field that
     any enabled pack defines is not retired, however many retired packs also define it. A
-    pack's ``keep_extras`` are left out: shared RDF code keeps those as free extras in every
-    profile, so their values are not orphaned when the pack goes.
+    pack's ``keep_extras`` and the CKAN core dataset fields are left out: shared RDF code keeps
+    the first as free extras in every profile, and the second are columns, not extras, so
+    neither has values that retiring a pack can orphan.
     """
     registry = Registry(root)
     enabled_fields = set(build_schema(list(enabled), root).fields)
@@ -593,7 +604,7 @@ def retired_fields(enabled, root=PACK_ROOT):
             section, _, field = key.partition(".")
             if section not in FIELD_SECTIONS or key in enabled_fields:
                 continue
-            if section == "dataset_fields" and field in pack.keep_extras:
+            if section == "dataset_fields" and (field in pack.keep_extras or field in CORE_DATASET_FIELDS):
                 continue
             retired[section].setdefault(field, []).append(name)
     return retired

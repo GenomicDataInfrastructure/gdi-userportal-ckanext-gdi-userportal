@@ -6,7 +6,6 @@
 import json
 import os
 from datetime import datetime
-from urllib.parse import quote
 from dateutil.parser import isoparse
 import ckan.plugins as plugins
 import ckan.plugins.toolkit as toolkit
@@ -233,10 +232,9 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
 
     def before_dataset_search(self, search_params):
         # the datasets of a harvest source whose metadata profile is not enabled are not found
-        enabled = profile_visibility.enabled_profiles(
-            toolkit.config.get(profile_visibility.ENABLED_PROFILES_OPTION)
+        search_params = profile_visibility.hide_from_search(
+            search_params, model.Session, profile_visibility.configured_profiles(toolkit.config)
         )
-        search_params = profile_visibility.hide_from_search(search_params, model.Session, enabled)
 
         extras = search_params.get("extras") or {}
         raw_min = extras.get(TEMPORAL_MIN_PARAM)
@@ -376,25 +374,17 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
 
         return []
 
-    def _parse_json_if_possible(self, value):
-        if not isinstance(value, str):
-            return value
-
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            return value
-
     def _labels_of(self, terms):
-        """The labels the term translations have for each of the terms; none when they cannot be read."""
+        """The labels of the terms. A failed lookup is tried once more; the second failure is raised."""
         try:
             return get_all_translations(terms)
-        except Exception:  # noqa: BLE001 - a dataset is indexed without the labels
-            log.exception("Failed to load term translations for Solr indexing")
-            return {}
+        except Exception:  # noqa: BLE001 - tried once more before the dataset is indexed without the labels
+            log.warning("Retrying the term translations for Solr indexing", exc_info=True)
+            return get_all_translations(terms)
 
     def _dataset_fields(self, data_dict):
-        """The fields of the schema of this dataset type; none when the schema cannot be read."""
+        """The fields of the schema of this dataset type. A schema that cannot be read raises: a document indexed
+        without it would be stored with raw values that search does not find."""
         return schema_access.dataset_fields(data_dict.get("type"))
 
     def before_dataset_index(self, data_dict):
@@ -431,6 +421,18 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
 
         # what is indexed under which Solr field follows the "solr" key of the fields in the schema (indexing.py)
         fields = self._dataset_fields(data_dict)
+        labels_missing = []
+
+        def labels(terms):
+            try:
+                return self._labels_of(terms)
+            except Exception:  # noqa: BLE001 - the dataset is indexed without labels, and marked so
+                labels_missing.append(True)
+                log.exception(
+                    "Dataset %s is indexed without the labels of its terms: the term translations could not be read",
+                    data_dict.get("id") or data_dict.get("name"),
+                )
+                return {}
         data_dict = indexing.normalise_all(data_dict, fields)
 
         data_dict = indexing.canonicalise_uris_all(data_dict, fields)
@@ -445,10 +447,13 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
         data_dict = indexing.free_text_all(
             data_dict,
             fields,
-            translate=self._labels_of,
+            translate=labels,
             resource_fields=schema_access.resource_fields(data_dict.get("type")),
         )
         data_dict = indexing.keep_one_value_all(data_dict, fields)
+        if labels_missing:
+            # a vocab_* field (a dynamic field of solr/schema.xml): the datasets to reindex are the ones with it
+            data_dict["vocab_labels_missing"] = ["true"]
 
         return data_dict
 
@@ -480,6 +485,12 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
     # IConfigurable
     def configure(self, config):
         setup_opentelemetry()
+        if not profile_visibility.option_is_set(config.get(profile_visibility.ENABLED_PROFILES_OPTION)):
+            log.warning(
+                "%s is not set: only the default profile is treated as enabled, so the datasets of harvest "
+                "sources naming any other profile are hidden. Set it when the profile generator has not written it.",
+                profile_visibility.ENABLED_PROFILES_OPTION,
+            )
 
     # IMiddleware
     def make_middleware(self, app, config):

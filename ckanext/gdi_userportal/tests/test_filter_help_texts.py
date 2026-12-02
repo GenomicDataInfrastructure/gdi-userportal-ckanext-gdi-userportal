@@ -596,7 +596,7 @@ def test_enhanced_package_search_replaces_results_and_facets():
         return_value={"alpha": "beta"},
     ), patch(
         "ckanext.gdi_userportal.logic.action.get.replace_package",
-        side_effect=lambda package, translations, lang=None: {
+        side_effect=lambda package, translations, lang=None, **kwargs: {
             **package,
             "translated_lang": lang,
             "translated_values": translations,
@@ -637,7 +637,7 @@ def test_enhanced_package_search_leaves_results_without_search_facets():
         return_value={"alpha": "beta"},
     ), patch(
         "ckanext.gdi_userportal.logic.action.get.replace_package",
-        side_effect=lambda package, translations, lang=None: {
+        side_effect=lambda package, translations, lang=None, **kwargs: {
             **package,
             "translated_lang": lang,
         },

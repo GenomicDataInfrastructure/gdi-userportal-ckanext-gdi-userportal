@@ -549,3 +549,49 @@ class TestCanonicalUris:
         indexing.canonicalise_uris(document, THEME)
 
         assert document["theme"] == [{"name": "x"}, DATA_THEME + "HEAL"]
+
+
+# -- 0 and False are values, not empty ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [0, False])
+def test_values_of_keeps_zero_and_false_as_values(value):
+    assert indexing.values_of(value) == [value]
+    assert indexing.values_of([value, "x"]) == [value, "x"]
+
+
+def test_values_of_leaves_out_none_empty_text_and_empty_containers():
+    assert indexing.values_of(None) == []
+    assert indexing.values_of("") == []
+    assert indexing.values_of([None, "", [], {}, "x"]) == ["x"]
+
+
+@pytest.mark.parametrize("value", [0, False])
+def test_a_flatten_leaf_that_is_zero_or_false_is_indexed(value):
+    result = indexing.flatten({"publisher": [{"name": "Org", "country": value}]}, agent())
+    single_entry = indexing.flatten({"publisher": {"name": "Org", "country": value}}, agent())
+
+    assert result["publisher_country"] == [value]
+    assert single_entry["publisher_country"] == [value]
+
+
+@pytest.mark.parametrize("value", [0, False])
+def test_a_collected_path_keeps_zero_and_false(value):
+    assert indexing._collect({"country": value}, ("country",)) == [value]
+    assert indexing._collect([{"country": [value, ""]}], ("country",)) == [value]
+
+
+def test_keep_one_value_keeps_zero_as_the_first_value_instead_of_the_next_one():
+    assert indexing.keep_one_value({"dcat_type": [0, "a"]}, single())["dcat_type"] == "0"
+    assert indexing.keep_one_value({"dcat_type": [False]}, single())["dcat_type"] == "False"
+    assert indexing.keep_one_value({"dcat_type": ["", "a"]}, single())["dcat_type"] == "a"
+
+
+# -- a text that starts like a list but is not JSON ----------------------------------------------------
+
+
+def test_a_text_that_starts_like_a_list_but_is_not_json_is_one_value():
+    assert indexing.values_of("[not-json") == ["[not-json"]
+    assert indexing.flatten({"contact": {"name": "Desk", "url": "[not-json"}}, contact())["contact_point_url"] == [
+        "[not-json"
+    ]

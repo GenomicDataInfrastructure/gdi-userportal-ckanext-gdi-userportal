@@ -12,6 +12,7 @@ Runs on the host with PyYAML and pytest, without CKAN:
 """
 
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -66,6 +67,13 @@ def series(name="ser", source=None, **fields):
     if source:
         record["extras"] = [{"key": "harvest_source_id", "value": source}]
     return record
+
+
+@pytest.fixture(autouse=True)
+def fresh_failure_log():
+    service._logged_failures.clear()
+    yield
+    service._logged_failures.clear()
 
 
 class Lookup:
@@ -231,18 +239,60 @@ def test_a_dataset_of_the_old_shape_is_not_conformant_and_does_not_raise():
     indicator = service.page_indicator(old, BOTH)
 
     assert [entry["name"] for entry in indicator["failing"]] == ["healthdcat_r8"]
-    assert indicator["distributions"] == []
+    assert "distributions" not in indicator
 
 
-def test_a_broken_configuration_gives_no_indicator_instead_of_an_error():
-    assert service.page_indicator(dataset(), {"ckanext.dcat.metadata_profiles": "no_such_profile"}) is None
+def test_a_broken_configuration_gives_the_unavailable_indicator_and_an_error_log(caplog):
+    broken_config = {"ckanext.dcat.metadata_profiles": "no_such_profile"}
+
+    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+        indicator = service.page_indicator(dataset(), broken_config)
+
+    assert indicator == {"error": True}
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
 
 
-def test_a_failing_lookup_gives_no_indicator_instead_of_an_error():
+def test_a_failing_lookup_gives_the_unavailable_indicator_instead_of_no_indicator():
     def broken(source_ids):
         raise RuntimeError("database down")
 
-    assert service.page_indicator(dataset(source=R8_SOURCE), BOTH, broken) is None
+    assert service.page_indicator(dataset(source=R8_SOURCE), BOTH, broken) == {"error": True}
+
+
+def test_a_failure_is_logged_once_per_message_and_type_not_once_per_dataset(caplog):
+    broken_config = {"ckanext.dcat.metadata_profiles": "no_such_profile"}
+
+    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+        for name in ("a", "b", "c"):
+            assert service.page_indicator(dataset(name), broken_config) == {"error": True}
+            assert service.resource_indicator(dataset(name), resource(), broken_config) == {"error": True}
+
+    assert len(caplog.records) == 2
+    assert caplog.records[0].exc_info is not None
+
+
+def test_a_different_failure_is_logged_again(caplog):
+    def broken(source_ids):
+        raise RuntimeError("database down")
+
+    def other(source_ids):
+        raise OSError("connection reset")
+
+    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+        service.page_indicator(dataset(source=R8_SOURCE), BOTH, broken)
+        service.page_indicator(dataset(source=R8_SOURCE), BOTH, other)
+
+    assert len(caplog.records) == 2
+
+
+def test_a_distribution_whose_conformance_cannot_be_computed_gives_the_unavailable_indicator(caplog):
+    broken_config = {"ckanext.dcat.metadata_profiles": "no_such_profile"}
+
+    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+        indicator = service.resource_indicator(dataset(), resource(), broken_config)
+
+    assert indicator == {"error": True}
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
 
 
 def test_a_dataset_without_a_type_is_a_dataset():
@@ -261,7 +311,7 @@ def test_a_series_with_applicable_legislation_conforms_and_has_no_access_layer()
     assert indicator["kind"] == "dataset_series"
     assert indicator["access_layer"] is None
     assert indicator["failing"] == []
-    assert indicator["distributions"] == []
+    assert "distributions" not in indicator
 
 
 def test_a_series_without_applicable_legislation_fails_r8_and_names_it():
@@ -298,16 +348,16 @@ def test_a_sample_and_an_analytics_distribution_are_distributions_with_their_own
         ],
     )
 
-    distributions = service.page_indicator(record, BOTH)["distributions"]
+    checked = [(res["id"], service.resource_indicator(record, res, BOTH)) for res in record["resources"]]
 
-    assert [(item["id"], item["kind"]) for item in distributions] == [("main", "distribution"), ("smp", "sample"), ("ana", "analytics")]
-    assert all(not item["failing"] for item in distributions)
+    assert [(rid, item["kind"]) for rid, item in checked] == [("main", "distribution"), ("smp", "sample"), ("ana", "analytics")]
+    assert all(not item["failing"] for _, item in checked)
 
 
 def test_a_sample_without_applicable_legislation_fails_like_any_other_distribution():
     record = dataset(sample=["https://example.org/sample"], resources=[resource("smp", uri="https://example.org/sample", law=False)])
 
-    (item,) = service.page_indicator(record, BOTH)["distributions"]
+    item = service.resource_indicator(record, record["resources"][0], BOTH)
 
     assert item["kind"] == "sample"
     assert [(entry["name"], entry["missing"]) for entry in item["failing"]] == [("healthdcat_r8", ["applicable legislation"])]
@@ -316,7 +366,7 @@ def test_a_sample_without_applicable_legislation_fails_like_any_other_distributi
 def test_the_distributions_are_checked_against_the_profile_of_the_dataset_source():
     record = dataset(source=GDI_SOURCE, resources=[resource(law=False)])
 
-    (item,) = service.page_indicator(record, BOTH, Lookup())["distributions"]
+    item = service.resource_indicator(record, record["resources"][0], BOTH, Lookup())
 
     assert [entry["name"] for entry in item["profiles"]] == ["gdi_current"]
     assert item["failing"] == []
@@ -597,6 +647,54 @@ def test_the_report_is_printed_per_profile_and_class():
     assert "gdi_current: all conform (3 dataset(s), 1 series, 3 distribution(s))" in lines
 
 
+def test_a_record_no_selected_profile_applies_to_is_skipped_and_not_counted_as_checked():
+    search = FakeSearch([dataset("a"), dataset("g", source=GDI_SOURCE)], [series("s", source=GDI_SOURCE)])
+
+    result = report(search, ["healthdcat_r8"], Lookup())
+
+    assert (result["checked"], result["checked_series"]) == (1, 0)
+    assert result["skipped"] == {"datasets": 1, "series": 1}
+    assert result["profiles"]["healthdcat_r8"]["datasets"]["checked"] == 1
+
+
+def test_the_header_says_what_was_skipped_only_when_something_was():
+    search = FakeSearch([dataset("a"), dataset("g", source=GDI_SOURCE)])
+
+    limited = service.format_report(report(search, ["healthdcat_r8"], Lookup()))
+    everything = service.format_report(report(search, None, Lookup()))
+
+    assert limited[0] == "Checked 1 dataset(s), 0 series and 1 distribution(s); skipped 1 dataset(s) and 0 series that none of the selected profiles applies to"
+    assert everything[0] == "Checked 2 dataset(s), 0 series and 2 distribution(s)"
+
+
+def test_the_report_caps_the_listed_items_per_profile_and_class_and_keeps_the_totals():
+    search = FakeSearch([dataset("a", access_rights=None), dataset("b", access_rights=None), dataset("c", access_rights=None)])
+
+    result = service.conformance_report(search, BOTH, None, None, max_items=2)
+
+    section = result["profiles"]["healthdcat_r8"]["datasets"]
+    assert (section["checked"], section["non_conformant"], len(section["items"]), section["truncated"]) == (3, 3, 2, True)
+    assert (result["truncated"], result["max_items"]) == (True, 2)
+    assert "truncated" not in result["profiles"]["gdi_current"]["datasets"]
+
+
+def test_without_a_cap_the_report_lists_everything_and_is_not_marked():
+    search = FakeSearch([dataset("a", access_rights=None), dataset("b", access_rights=None)])
+
+    result = service.conformance_report(search, BOTH, None, None)
+
+    assert len(result["profiles"]["healthdcat_r8"]["datasets"]["items"]) == 2
+    assert "truncated" not in result and "truncated" not in result["profiles"]["healthdcat_r8"]["datasets"]
+
+
+def test_the_report_asks_the_search_for_no_facets():
+    search = FakeSearch([dataset("a")], [series("s")])
+
+    report(search)
+
+    assert search.queries and all(query["facet"] == "false" for query in search.queries)
+
+
 def test_an_empty_catalogue_conforms_everywhere():
     lines = service.format_report(report(FakeSearch()))
 
@@ -686,8 +784,20 @@ def test_the_scope_asks_for_the_source_of_the_dataset_once():
     assert lookup.calls == [[R8_SOURCE]]
 
 
-def test_a_failure_lists_every_empty_property_as_before():
+def test_a_failing_lookup_lists_no_empty_property_and_logs_an_error(caplog):
     def broken(_source_ids):
         raise RuntimeError("the database is gone")
 
-    assert scope(dataset(source=R8_SOURCE), lookup=broken) is None
+    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+        assert scope(dataset(source=R8_SOURCE), lookup=broken) == frozenset()
+
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+
+
+def test_a_failing_profile_lists_no_empty_property(monkeypatch):
+    def broken(profile):
+        raise RuntimeError("the pack is broken")
+
+    monkeypatch.setattr(service, "profile_fields", broken)
+
+    assert scope(dataset(source=R8_SOURCE)) == frozenset()

@@ -24,6 +24,7 @@ from ckanext.gdi_userportal.logic.action.translation_utils import (
     replace_package,
     replace_search_facets,
 )
+from ckanext.gdi_userportal.logic.action import translation_utils
 
 
 def _base_package():
@@ -723,9 +724,7 @@ class TestEveryFieldOfTheSchemaIsShown:
     ]
 
     def fill(self, record):
-        from ckanext.gdi_userportal.logic.action.translation_utils import _fill_absent_fields
-
-        _fill_absent_fields(record, self.FIELDS)
+        translation_utils._fill_absent_fields(record, translation_utils._fill_plan(self.FIELDS))
         return record
 
     def test_a_missing_field_is_empty_of_its_kind(self):
@@ -746,6 +745,59 @@ class TestEveryFieldOfTheSchemaIsShown:
         assert record["contact"] == [{"email": None}]
 
     def test_a_record_that_is_not_a_dict_is_left_alone(self):
-        from ckanext.gdi_userportal.logic.action.translation_utils import _fill_absent_fields
+        assert translation_utils._fill_absent_fields(None, translation_utils._fill_plan(self.FIELDS)) is None
 
-        assert _fill_absent_fields(None, self.FIELDS) is None
+
+class TestThePlansOfADatasetType:
+    """The plans are read from the schema once per schema object, and a schema that changed is not served old plans."""
+
+    @staticmethod
+    def schema(field_name):
+        return {"dataset_fields": [{"field_name": field_name, "translate": True}], "resource_fields": []}
+
+    def test_the_same_schema_object_gives_the_same_plans(self):
+        schema = self.schema("colour")
+        translation_utils.clear_plan_cache()
+
+        with patch("ckanext.gdi_userportal.schema_access.dataset_schema", return_value=schema):
+            first = translation_utils.plans_for("dataset")
+            second = translation_utils.plans_for("dataset")
+
+        assert first is second
+
+    def test_a_changed_schema_gives_its_own_plans(self):
+        translation_utils.clear_plan_cache()
+        with patch("ckanext.gdi_userportal.schema_access.dataset_schema", return_value=self.schema("colour")):
+            before = translation_utils.plans_for("dataset")
+        with patch("ckanext.gdi_userportal.schema_access.dataset_schema", return_value=self.schema("shape")):
+            after = translation_utils.plans_for("dataset")
+
+        assert "colour" in before.package and "colour" not in after.package
+        assert "shape" in after.package
+
+    def test_clearing_the_cache_forgets_the_plans(self):
+        with patch("ckanext.gdi_userportal.schema_access.dataset_schema", return_value=self.schema("colour")):
+            translation_utils.plans_for("dataset")
+
+        translation_utils.clear_plan_cache()
+
+        assert translation_utils._PLANS == {}
+
+
+class TestTheAbsentFieldsOfADataset:
+    def test_by_default_every_field_of_the_schema_has_a_key(self):
+        schema = {"dataset_fields": [{"field_name": "colour"}, {"field_name": "shape"}], "resource_fields": []}
+
+        with patch("ckanext.gdi_userportal.schema_access.dataset_schema", return_value=schema):
+            filled = replace_package({"colour": "red"}, {}, lang="en")
+
+        assert filled["shape"] is None
+
+    def test_without_fill_absent_the_fields_with_no_value_are_left_out(self):
+        schema = {"dataset_fields": [{"field_name": "colour"}, {"field_name": "shape"}], "resource_fields": []}
+
+        with patch("ckanext.gdi_userportal.schema_access.dataset_schema", return_value=schema):
+            result = replace_package({"colour": "red"}, {}, lang="en", fill_absent=False)
+
+        assert result["colour"] == "red"
+        assert "shape" not in result

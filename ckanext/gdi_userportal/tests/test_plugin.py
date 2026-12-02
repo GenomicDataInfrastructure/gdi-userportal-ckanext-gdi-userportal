@@ -52,6 +52,7 @@ To temporary patch the CKAN configuration for the duration of a test you can use
         pass
 """
 import json
+import logging
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -523,18 +524,40 @@ def test_before_dataset_index_handles_malformed_resource_access_services():
     assert {"http://example.org/spec", "Specification"} <= set(result["text"])
 
 
-def test_before_dataset_index_is_not_stopped_by_translations_that_cannot_be_read():
-    plugin_instance = plugin.GdiUserPortalPlugin()
-    show = MagicMock(side_effect=RuntimeError("no database"))
-    patched = patch(
+def _term_translation_show(show):
+    return patch(
         "ckanext.gdi_userportal.plugin.toolkit.get_action",
         side_effect=lambda action_name: show if action_name == "term_translation_show" else MagicMock(),
     )
 
-    with patched:
-        result = plugin_instance.before_dataset_index({"extras_code_values": json.dumps(["http://x.org/a"])})
 
+def test_a_failed_translation_lookup_is_tried_once_more_and_its_labels_are_indexed(caplog):
+    show = MagicMock(side_effect=[RuntimeError("a blip"), [_row("http://x.org/a", "A label")]])
+
+    with caplog.at_level(logging.WARNING), _term_translation_show(show):
+        result = plugin.GdiUserPortalPlugin().before_dataset_index(
+            {"id": "pkg-1", "extras_code_values": json.dumps(["http://x.org/a"])}
+        )
+
+    assert show.call_count == 2
+    assert "A label" in result["text"]
+    assert "vocab_labels_missing" not in result
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def test_a_dataset_whose_labels_cannot_be_read_is_indexed_marked_and_logged_with_its_id(caplog):
+    show = MagicMock(side_effect=RuntimeError("no database"))
+
+    with caplog.at_level(logging.ERROR), _term_translation_show(show):
+        result = plugin.GdiUserPortalPlugin().before_dataset_index(
+            {"id": "pkg-42", "extras_code_values": json.dumps(["http://x.org/a"])}
+        )
+
+    assert show.call_count == 2
     assert result["text"] == ["http://x.org/a"]
+    assert result["vocab_labels_missing"] == ["true"]
+    errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == 1 and "pkg-42" in errors[0]
 
 
 def test_dataset_facets_include_dataset_series_title():
@@ -856,6 +879,12 @@ class TestMergeTagsTranslatedForIndexing:
 
 
 class TestBeforeDatasetSearchTemporalCoverage:
+    @pytest.fixture(autouse=True)
+    def no_database_harvest_sources(self):
+        # these tests are about the temporal filter; the profile hiding has its own tests below
+        with patch("ckanext.gdi_userportal.profile_visibility.hidden_source_ids", return_value=[]):
+            yield
+
     def test_returns_unchanged_when_no_temporal_extras(self):
         plugin_instance = plugin.GdiUserPortalPlugin()
         search_params = {"q": "test"}
@@ -954,6 +983,74 @@ class TestBeforeDatasetSearchTemporalCoverage:
         assert result["fq_list"] == [
             "temporal_coverage_range:[2022-01-01T00:00:00Z TO 2022-01-01T00:00:00Z]"
         ]
+
+
+class TestBeforeDatasetSearchHidesProfiles:
+    """The datasets of a harvest source whose profile is not enabled are left out of the search."""
+
+    @pytest.fixture
+    def db(self):
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import Session
+
+        from ckanext.gdi_userportal.profile_packs import prune
+
+        prune.reset_table_cache()
+        engine = create_engine("sqlite://")
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE harvest_source (id TEXT, title TEXT, active BOOLEAN, config TEXT)"))
+            connection.execute(
+                text("CREATE TABLE harvest_object (package_id TEXT, harvest_source_id TEXT, current BOOLEAN, "
+                     "gathered TEXT, import_finished TEXT)")
+            )
+            connection.execute(
+                text("INSERT INTO harvest_source VALUES ('src-r8', 'R8', 1, :config)"),
+                {"config": json.dumps({"metadata_profile": "healthdcat_r8"})},
+            )
+            connection.execute(
+                text("INSERT INTO harvest_source VALUES ('src-gdi', 'GDI', 1, :config)"),
+                {"config": json.dumps({"metadata_profile": "gdi_current"})},
+            )
+        with Session(engine) as session:
+            yield session
+        prune.reset_table_cache()
+
+    @staticmethod
+    def search(db, config, params):
+        from ckan import model
+        from ckan.plugins import toolkit
+
+        with patch.object(model, "Session", db), patch.object(toolkit, "config", config):
+            return plugin.GdiUserPortalPlugin().before_dataset_search(params)
+
+    def test_the_sources_of_a_profile_that_is_not_enabled_are_left_out(self, db):
+        result = self.search(db, {"ckanext.dcat.metadata_profiles": "gdi_current"}, {"q": "*:*"})
+
+        assert result["fq_list"] == ['-harvest_source_id:("src-r8")']
+
+    def test_the_exclusion_combines_with_the_temporal_filter(self, db):
+        params = {
+            "fq_list": ["owner_org:x"],
+            "extras": {"ext_temporal_min": "2020-01-01", "ext_temporal_max": "2021-06-15"},
+        }
+
+        result = self.search(db, {"ckanext.dcat.metadata_profiles": "gdi_current"}, params)
+
+        assert result["fq_list"] == [
+            "owner_org:x",
+            '-harvest_source_id:("src-r8")',
+            "temporal_coverage_range:[2020-01-01T00:00:00Z TO 2021-06-15T00:00:00Z]",
+        ]
+
+    def test_nothing_is_left_out_when_every_profile_of_the_sources_is_enabled(self, db):
+        result = self.search(db, {"ckanext.dcat.metadata_profiles": "healthdcat_r8 gdi_current"}, {"q": "*:*"})
+
+        assert result == {"q": "*:*"}
+
+    def test_an_unset_option_leaves_out_the_sources_of_the_other_profiles(self, db):
+        result = self.search(db, {}, {"q": "*:*"})
+
+        assert result["fq_list"] == ['-harvest_source_id:("src-r8")']
 
 
 class TestToSolrDatetime:

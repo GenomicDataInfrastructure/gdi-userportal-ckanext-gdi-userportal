@@ -23,13 +23,31 @@ import json
 import logging
 from collections.abc import Mapping
 
+from ckanext.gdi_userportal import profile_visibility
 from ckanext.gdi_userportal.profile_packs import conformance as profile_conformance
 from ckanext.gdi_userportal.profile_packs import generator as profile_generator
 
 log = logging.getLogger(__name__)
 
+# The failures already logged. A page that fails for every dataset logs each distinct failure once, not once per
+# dataset per request; the tests clear it.
+_logged_failures: set = set()
+
+
+def _report_failure(message: str, error: Exception) -> None:
+    """Log a failure that a page absorbed at ERROR, once per message, exception type and text."""
+    key = (message, type(error).__name__, str(error))
+    if key in _logged_failures:
+        return
+    _logged_failures.add(key)
+    log.error("%s: %s: %s", message, type(error).__name__, error, exc_info=error)
+
+
 # Records read from the search per request of the report: below ckan.search.rows_max (1000).
 REPORT_PAGE_SIZE = 500
+
+# The items the report action lists per profile and class by default; the CLI lists them all.
+REPORT_MAX_ITEMS = 1000
 
 DATASET = "dataset"
 SERIES = "dataset_series"
@@ -59,7 +77,7 @@ def _rules(names) -> dict:
 
 def enabled_profiles(config) -> list:
     """The profiles the deployment enables; ``gdi_current`` alone when the option is unset."""
-    return profile_generator.parse_profiles(config.get(profile_generator.OPTION_PROFILES))
+    return profile_visibility.configured_profiles(config)
 
 
 def main_profile(config, enabled) -> str:
@@ -127,8 +145,9 @@ def empty_property_scope(record, section, config, lookup=None):
     a profile (or none, which is the main profile) only the fields of that pack are in scope. A dataset no
     source says anything about, and anything that is not a dataset (a series has a schema of its own, not
     built from the packs), has no restriction. ``section`` is ``dataset_fields`` or ``resource_fields``;
-    ``lookup`` is as for ``page_indicator``. Never raises: on a failure every field is in scope, as it was
-    before.
+    ``lookup`` is as for ``page_indicator``. Never raises. On a failure the scope is empty, so no empty property
+    is listed: a dataset that may belong to a narrower profile must not show the fields of the others, which is
+    what listing every field would do. The failure is logged at ERROR.
     """
     try:
         if not isinstance(record, Mapping) or record.get("type", DATASET) != DATASET:
@@ -137,9 +156,9 @@ def empty_property_scope(record, section, config, lookup=None):
         if basis == BASIS_ENABLED:
             return None
         return frozenset().union(*(profile_fields(name)[section] for name in names))
-    except Exception:  # noqa: BLE001 - listing too many empty properties beats a page that fails to render
-        log.warning("Could not tell which empty properties to list for a record", exc_info=True)
-        return None
+    except Exception as error:  # noqa: BLE001 - a page must render whatever the data and the configuration hold
+        _report_failure("Could not tell which empty properties to list for a record", error)
+        return frozenset()
 
 
 # --- distributions: plain, sample and analytics ------------------------------------------
@@ -246,19 +265,24 @@ def _failing(entries) -> list:
     return [entry for entry in entries if not entry["conformant"]]
 
 
+def unavailable() -> dict:
+    """The indicator of a record whose conformance could not be computed: the page says so, and nothing else."""
+    return {"error": True}
+
+
 def page_indicator(record, config, source_profiles=None):
-    """What the dataset, series and search pages show: the conformance of the record to its profiles.
+    """What the dataset and series pages show: the conformance of the record to its profiles.
 
     ``{"kind": "dataset" | "dataset_series", "basis": ..., "access_layer": layer or None,
        "profiles": [{"name", "conformant", "missing": [property labels], "reason"}, ...],
-       "failing": [the entries of "profiles" that are not conformant],
-       "distributions": [{"id", "name", "kind", "profiles": [...], "failing": [...]}, ...]}``
+       "failing": [the entries of "profiles" that are not conformant]}``
 
+    The distributions of a dataset are not part of it: a page that shows them asks ``resource_indicator``.
     ``source_profiles`` maps a list of harvest source ids to ``{source id: metadata_profile or None}``; without
-    it every enabled profile is used. ``distributions`` lists the resources of a dataset, samples and analytics
-    distributions included, and is empty for a series. None when no indicator applies (the record is neither a
-    dataset nor a series, or no profile applies to it) or anything goes wrong: a page must render whatever the
-    data holds, so this never raises.
+    it every enabled profile is used. None when no indicator applies (the record is neither a dataset nor a
+    series, or no profile applies to it). When the conformance cannot be computed (a broken pack or
+    configuration, a failing lookup) the result is ``unavailable()``, which the page shows as such, and the
+    failure is logged. Never raises.
     """
     try:
         kind = record.get("type", DATASET) if isinstance(record, Mapping) else None
@@ -268,22 +292,17 @@ def page_indicator(record, config, source_profiles=None):
         if not names:
             return None
         if kind == SERIES:
-            result, distributions = evaluate_series(record, config, names), []
+            result = evaluate_series(record, config, names)
         else:
             result = evaluate_dataset(record, config, names)
-            distributions = [
-                {"id": item["id"], "name": item["name"], "kind": item["kind"], **_checked_entries(item["profiles"])}
-                for item in evaluate_distributions(record, config, names)
-            ]
-    except Exception:  # noqa: BLE001 - a missing indicator beats a page that fails to render
-        log.warning("Could not compute the metadata profile conformance of a record", exc_info=True)
-        return None
+    except Exception as error:  # noqa: BLE001 - a page must render whatever the data and the configuration hold
+        _report_failure("Could not compute the metadata profile conformance of a record", error)
+        return unavailable()
     return {
         "kind": kind,
         "basis": basis,
         "access_layer": result["access_layer"],
         **_checked_entries(result["profiles"]),
-        "distributions": distributions,
     }
 
 
@@ -297,8 +316,8 @@ def resource_indicator(dataset, resource, config, source_profiles=None):
 
     ``{"kind": "distribution" | "sample" | "analytics", "basis": ..., "profiles": [...], "failing": [...]}``
 
-    The profiles are those of the dataset the distribution belongs to. None when there is nothing to show or
-    anything goes wrong; never raises.
+    The profiles are those of the dataset the distribution belongs to. None when there is nothing to show; when
+    the conformance cannot be computed it is ``unavailable()``, logged as a failure. Never raises.
     """
     try:
         if not isinstance(dataset, Mapping) or dataset.get("type", DATASET) != DATASET:
@@ -309,9 +328,9 @@ def resource_indicator(dataset, resource, config, source_profiles=None):
         if not names:
             return None
         outcomes = profile_conformance.evaluate_class(resource, names, _rules(names), "distribution")["profiles"]
-    except Exception:  # noqa: BLE001 - a missing indicator beats a page that fails to render
-        log.warning("Could not compute the metadata profile conformance of a distribution", exc_info=True)
-        return None
+    except Exception as error:  # noqa: BLE001 - a page must render whatever the data and the configuration hold
+        _report_failure("Could not compute the metadata profile conformance of a distribution", error)
+        return unavailable()
     return {"kind": resource_kind(dataset, resource), "basis": basis, **_checked_entries(outcomes)}
 
 
@@ -330,6 +349,8 @@ def _pages(package_search, record_type):
                 "rows": REPORT_PAGE_SIZE,
                 "start": start,
                 "include_private": True,
+                # the report uses no facets: without this every page also counts them
+                "facet": "false",
             }
         )
         results = page.get("results") or []
@@ -411,16 +432,21 @@ def _check_record(record, record_type, names, rules, sections, seen) -> None:
         seen["distributions"] += _check_dataset(record, names, rules, sections)
 
 
-def conformance_report(package_search, config, profiles=None, source_profiles=None) -> dict:
+def conformance_report(package_search, config, profiles=None, source_profiles=None, max_items=None) -> dict:
     """The datasets, dataset series and distributions that do not conform, per profile.
 
     ``package_search`` is called with a data dict and must answer like the ``package_search`` action: the search
     decides which records are visible, so datasets of a hidden profile are left out. Each record is checked
     against the profile it comes from only (see ``applicable_profiles``); ``source_profiles`` maps a list of
     harvest source ids to ``{source id: metadata_profile or None}``, and without it every enabled profile
-    applies. ``profiles`` limits the report to those profiles. Only what does not conform is listed::
+    applies. ``profiles`` limits the report to those profiles. Only what does not conform is listed, at most
+    ``max_items`` items per profile and class when it is given: a capped section is marked ``"truncated": true``,
+    the report then carries ``"truncated": true`` and ``"max_items"``, and the counts still give the totals. The
+    counts cover the records checked against at least one of the selected profiles; a record that none of them
+    applies to is counted in ``skipped`` instead::
 
         {"enabled_profiles": [...], "checked": datasets, "checked_series": n, "checked_distributions": n,
+         "skipped": {"datasets": n, "series": n},
          "profiles": {name: {"datasets": {"checked": n, "non_conformant": n, "items": [...]},
                              "series": {...}, "distributions": {...}}}}
 
@@ -434,20 +460,40 @@ def conformance_report(package_search, config, profiles=None, source_profiles=No
     rules = _rules(selected)
     sections = {name: {"datasets": _section(), "series": _section(), "distributions": _section()} for name in selected}
     seen = {"datasets": 0, "series": 0, "distributions": 0}
+    skipped = {"datasets": 0, "series": 0}
     for record_type in (DATASET, SERIES):
         for page in _pages(package_search, record_type):
             source_ids = {source_id_of(record) for record in page} - {None}
             sources = source_profiles(source_ids) if source_profiles and source_ids else {}
             for record in page:
                 names = [n for n in applicable_profiles(record, enabled, main, sources)[0] if n in selected]
-                _check_record(record, record_type, names, rules, sections, seen)
-    return {
+                if names:
+                    _check_record(record, record_type, names, rules, sections, seen)
+                else:
+                    skipped["series" if record_type == SERIES else "datasets"] += 1
+    result = {
         "enabled_profiles": enabled,
         "checked": seen["datasets"],
         "checked_series": seen["series"],
         "checked_distributions": seen["distributions"],
+        "skipped": skipped,
         "profiles": sections,
     }
+    if max_items is not None and _cap_items(sections, max_items):
+        result.update(truncated=True, max_items=max_items)
+    return result
+
+
+def _cap_items(sections, max_items) -> bool:
+    """Keep the first ``max_items`` items of each section and mark the sections that lost some; True if any did."""
+    truncated = False
+    for profile_sections in sections.values():
+        for section in profile_sections.values():
+            if len(section["items"]) > max_items:
+                del section["items"][max_items:]
+                section["truncated"] = True
+                truncated = True
+    return truncated
 
 
 _SECTION_LABELS = (("datasets", "dataset(s)"), ("series", "series"), ("distributions", "distribution(s)"))
@@ -455,10 +501,17 @@ _SECTION_LABELS = (("datasets", "dataset(s)"), ("series", "series"), ("distribut
 
 def format_report(report) -> list:
     """The lines the ``profiles conformance`` command prints for a ``conformance_report``."""
-    lines = [
+    header = (
         f"Checked {report['checked']} dataset(s), {report['checked_series']} series "
         f"and {report['checked_distributions']} distribution(s)"
-    ]
+    )
+    skipped = report.get("skipped") or {}
+    if skipped.get("datasets") or skipped.get("series"):
+        header += (
+            f"; skipped {skipped.get('datasets', 0)} dataset(s) and {skipped.get('series', 0)} series "
+            "that none of the selected profiles applies to"
+        )
+    lines = [header]
     for name, sections in report["profiles"].items():
         failing = [(key, label) for key, label in _SECTION_LABELS if sections[key]["non_conformant"]]
         if not failing:

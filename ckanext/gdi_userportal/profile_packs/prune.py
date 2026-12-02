@@ -28,6 +28,23 @@ from sqlalchemy import bindparam, inspect, text
 # The harvest source config key that names a metadata profile (ckanext.dcat.metadata_profiles).
 SOURCE_METADATA_PROFILE_KEY = "metadata_profile"
 
+_TABLE_EXISTS: dict = {}
+
+
+def table_exists(session, name):
+    """Whether the table exists, asked of the database once per process and table.
+
+    The search and every authorised package_show ask this, and the answer does not change while CKAN runs.
+    ``reset_table_cache`` forgets the answers, for tests that use a different database.
+    """
+    if name not in _TABLE_EXISTS:
+        _TABLE_EXISTS[name] = inspect(session.get_bind()).has_table(name)
+    return _TABLE_EXISTS[name]
+
+
+def reset_table_cache():
+    _TABLE_EXISTS.clear()
+
 
 @dataclasses.dataclass(frozen=True)
 class Orphan:
@@ -90,11 +107,16 @@ def find_sources_with_retired_profile(session, enabled):
     A deployment without ckanext-harvest has none. A source whose config is not JSON is skipped:
     it cannot name a profile.
     """
-    if not inspect(session.get_bind()).has_table("harvest_source"):
+    if not table_exists(session, "harvest_source"):
         return []
     sources = []
+    # The LIKE only narrows the rows to those whose config mentions the key; the JSON check below decides.
     for source_id, title, active, config in session.execute(
-        text("SELECT id, title, active, config FROM harvest_source ORDER BY title, id")
+        text(
+            "SELECT id, title, active, config FROM harvest_source "
+            "WHERE config LIKE :mentions ORDER BY title, id"
+        ),
+        {"mentions": f"%{SOURCE_METADATA_PROFILE_KEY}%"},
     ):
         try:
             parsed = json.loads(config) if config else {}

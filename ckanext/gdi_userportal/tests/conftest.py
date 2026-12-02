@@ -68,6 +68,9 @@ def portal_schema(request):
         yield  # these tests run without CKAN
         return
 
+    from ckanext.gdi_userportal.logic.action import translation_utils
+
     schemas = _portal_schemas()
+    translation_utils.clear_plan_cache()
     with patch("ckanext.gdi_userportal.schema_access.dataset_schema", side_effect=lambda t=None: schemas.get(t or "dataset", {})):
         yield schemas
