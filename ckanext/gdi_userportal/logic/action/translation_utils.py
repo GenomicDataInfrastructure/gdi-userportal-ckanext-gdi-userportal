@@ -436,14 +436,16 @@ def _normalize_tags_field(data: Any) -> None:
 def _translate_record(record, plan, translation_dict, absent_list=None, fill=True):
     """Show the fields of ``plan`` of a dataset or resource as ``{name, display_name}``.
 
-    A planned field the record does not have is None (``absent_list`` for one that has translated subfields), or left
-    out when ``fill`` is False.
+    A planned field the record does not have is None, as it always was in the list view too. One that has translated
+    subfields gets ``absent_list`` only when ``fill`` is True (the show action), and is left out otherwise.
     """
     for field, node in plan.items():
         value = record.get(field)
         if value is None:
-            if fill:
-                record[field] = absent_list if node["children"] else None
+            if not node["children"]:
+                record[field] = None
+            elif fill:
+                record[field] = absent_list
         elif node["children"]:
             record[field] = _translate_nested(value, node, translation_dict)
         elif isinstance(value, List):

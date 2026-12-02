@@ -292,7 +292,9 @@ def test_a_search_row_is_not_given_the_schema_fields_it_has_no_value_for():
         row = enhanced_package_search({}, {"q": "x"})["results"][0]
 
     assert row["title"] == "T"
-    assert "publisher" not in row and "provenance" not in row and "access_rights" not in row
+    # a translated field a row lacks is None, as before the schema-driven plans; only the show fills the others
+    assert row["access_rights"] is None
+    assert "publisher" not in row and "provenance" not in row
 
 
 def test_a_dataset_as_the_show_gives_it_has_every_schema_field():
