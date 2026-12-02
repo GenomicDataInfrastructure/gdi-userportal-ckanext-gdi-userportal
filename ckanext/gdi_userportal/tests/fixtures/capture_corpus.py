@@ -12,15 +12,105 @@
 #     docker exec -i <ckan container> python3 - < capture_corpus.py > corpus.json
 #
 # index_and_api_corpus.json is a selection of that output without the data_dict and validated_data_dict
-# blobs, with the e-mail addresses replaced by example.org ones.
+# blobs, passed through scrub_personal_data() before it is written.
 import copy
 import json
+import re
 import sys
 
 from ckan import model
 from ckan.cli import load_config
 from ckan.config.middleware import make_app
 from ckan.plugins import toolkit
+
+ALLOWED_EMAIL_DOMAINS = ("example.org", "example.com")
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+NAME_KEY = re.compile(r"name|author|maintainer", re.IGNORECASE)
+# A CKAN name (the slug of a package or an organisation), which is not a person's name.
+SLUG = re.compile(r"[a-z0-9_-]+")
+
+
+def _is_real(address):
+    return not address.lower().endswith(tuple("@" + domain for domain in ALLOWED_EMAIL_DOMAINS))
+
+
+def _decoded(text):
+    """The value a string holds as JSON (CKAN stores some agent fields as JSON text), or None."""
+    if text[:1] not in ("{", "["):
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _walk(value):
+    """Every dict and every string of the structure, at any depth, including inside JSON-encoded strings."""
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from _walk(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _walk(item)
+    elif isinstance(value, str):
+        decoded = _decoded(value)
+        if decoded is None:
+            yield value
+        else:
+            yield from _walk(decoded)
+
+
+def _replace(value, pattern, mapping):
+    if isinstance(value, dict):
+        return {key: _replace(item, pattern, mapping) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replace(item, pattern, mapping) for item in value]
+    if isinstance(value, str):
+        decoded = _decoded(value)
+        if decoded is not None:
+            return json.dumps(_replace(decoded, pattern, mapping), ensure_ascii=False)
+        return pattern.sub(lambda match: mapping[match.group(0).lower()], value)
+    return value
+
+
+def scrub_personal_data(data):
+    """Replace every real e-mail address and the name of the agent it belongs to, anywhere in the capture.
+
+    An e-mail is real when its domain is not example.org or example.com. The names are the values of the name,
+    author or maintainer keys of the dict that holds such an address (an agent, a contact, the author of a dataset),
+    and every string that repeats one of them (the agent-name lists CKAN builds) is replaced too. Replacements are
+    numbered by sorted value, so a capture scrubs the same way every time. The result is checked: no real address is
+    left in the text it would write.
+    """
+    addresses, names = set(), set()
+    for node in _walk(data):
+        if isinstance(node, str):
+            addresses.update(a for a in EMAIL.findall(node) if _is_real(a))
+            continue
+        # A CKAN package has a state and a name that is its slug: only the agents and contacts are named here.
+        if "state" in node:
+            continue
+        values = [x for v in node.values() for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+        owned = {a for v in values for a in EMAIL.findall(v) if _is_real(a)}
+        if owned:
+            addresses.update(owned)
+            names.update(
+                v
+                for k, v in node.items()
+                if isinstance(v, str) and NAME_KEY.search(k) and v and "@" not in v and not SLUG.fullmatch(v)
+            )
+    mapping = {a.lower(): f"person{number}@example.org" for number, a in enumerate(sorted(addresses), 1)}
+    mapping.update({n.lower(): f"Example person {number}" for number, n in enumerate(sorted(names), 1)})
+    if not mapping:
+        return data
+    pattern = re.compile("|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True)), re.IGNORECASE)
+    scrubbed = _replace(data, pattern, mapping)
+    leftover = [a for node in _walk(scrubbed) if isinstance(node, str) for a in EMAIL.findall(node) if _is_real(a)]
+    if leftover:
+        raise RuntimeError("a real e-mail address survived the scrubbing")
+    return scrubbed
+
 
 app = make_app(load_config("/srv/app/ckan.ini"))
 

@@ -26,6 +26,7 @@ What is not compared, because it does not reach Solr or does not mean anything t
 """
 
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -247,3 +248,19 @@ def test_the_api_dataset_is_the_recorded_one(record, language):
     shown = replace_package(deepcopy(record["api_package"]), record["term_translations"][language], lang=language)
 
     assert _canonical(shown) == _canonical(expected_api(record, language))
+
+
+# Checked over the raw text of the file, so that an address in a JSON-encoded string counts too. The message does not
+# print the addresses: a failure must not copy personal data into a log.
+CORPUS_TEXT = (Path(__file__).parent / "fixtures" / "index_and_api_corpus.json").read_text(encoding="utf-8")
+E_MAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def test_the_corpus_has_no_e_mail_address_outside_the_example_domains():
+    outside = [
+        address
+        for address in E_MAIL.findall(CORPUS_TEXT)
+        if not address.lower().endswith(("@example.org", "@example.com"))
+    ]
+
+    assert not outside, f"{len(outside)} e-mail address(es) outside example.org and example.com in the corpus"
