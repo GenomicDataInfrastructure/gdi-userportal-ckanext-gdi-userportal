@@ -213,3 +213,50 @@ class TestTheCleanup:
         assert lines[0].startswith("Would remove 5 empty value(s) and 2 value(s) with empty parts, in 1 dataset(s)")
         assert lines[-1].startswith("A dry run")
         assert blank_values_cleanup.format_report([], deleting=False) == ["No empty values are stored."]
+
+
+def _resources_session(*extras):
+    """A dataset with one resource per entry of ``extras`` (a raw value of the resource extras column)."""
+    engine = create_engine("sqlite://")
+    session = sessionmaker(bind=engine)()
+    session.execute(text("CREATE TABLE package (id TEXT PRIMARY KEY, name TEXT, type TEXT, state TEXT)"))
+    session.execute(text("CREATE TABLE package_extra (id TEXT PRIMARY KEY, package_id TEXT, key TEXT, value TEXT, state TEXT)"))
+    session.execute(text("CREATE TABLE resource (id TEXT PRIMARY KEY, package_id TEXT, extras TEXT, state TEXT, position INTEGER)"))
+    session.execute(text("INSERT INTO package VALUES ('p1', 'one', 'dataset', 'active')"))
+    for index, raw in enumerate(extras):
+        session.execute(
+            text("INSERT INTO resource VALUES (:id, 'p1', :extras, 'active', :position)"),
+            {"id": f"r{index}", "extras": raw, "position": index},
+        )
+    return session
+
+
+class TestTheResourcesThatCannotBeRead:
+    def test_an_extras_text_that_is_not_json_is_reported_and_not_called_empty(self):
+        session = _resources_session("[not-json", '{"status": ""}')
+
+        unreadable = blank_values_cleanup.find_unreadable(session)
+
+        assert unreadable == [blank_values_cleanup.Unreadable("r0", "p1", "one")]
+        lines = blank_values_cleanup.format_report([], deleting=False, unreadable=unreadable)
+        assert lines == ["one: resource r0: could not parse resource extras (left as it is)"]
+
+    def test_extras_that_are_a_json_list_are_not_an_object_and_are_reported(self):
+        session = _resources_session("[]")
+
+        assert [item.resource_id for item in blank_values_cleanup.find_unreadable(session)] == ["r0"]
+
+    def test_an_unreadable_resource_is_not_changed_and_the_others_still_are(self):
+        session = _resources_session("[not-json", '{"status": ""}')
+        changes = blank_values_cleanup.find_changes(session, lambda package_type: (set(), {"status"}))
+
+        blank_values_cleanup.apply_changes(session, changes)
+
+        assert session.execute(text("SELECT extras FROM resource WHERE id = 'r0'")).scalar() == "[not-json"
+        assert json.loads(session.execute(text("SELECT extras FROM resource WHERE id = 'r1'")).scalar()) == {}
+
+    def test_the_report_without_unreadable_resources_is_unchanged(self):
+        session = _resources_session('{"status": ""}')
+
+        assert blank_values_cleanup.find_unreadable(session) == []
+        assert blank_values_cleanup.format_report([], deleting=False, unreadable=[]) == ["No empty values are stored."]

@@ -367,7 +367,6 @@ def clean_blank_values(apply, yes):
     them. Only the fields of the dataset schema are looked at. A dry run unless --apply is given.
     """
     import ckan.model as model
-    from ckan.lib import search
     from ckanext.gdi_userportal import blank_values_cleanup, schema_access
     from ckanext.gdi_userportal.logic.action import blank_values as blank_values_action
 
@@ -382,11 +381,24 @@ def clean_blank_values(apply, yes):
         changes = blank_values_cleanup.find_changes(session, field_names)
     except schema_access.DatasetSchemaUnavailable as error:
         raise click.ClickException(f"{error}; nothing was changed") from error
-    for line in blank_values_cleanup.format_report(changes, deleting=apply):
+    unreadable = blank_values_cleanup.find_unreadable(session)
+    for line in blank_values_cleanup.format_report(changes, deleting=apply, unreadable=unreadable):
         click.echo(line)
 
-    if not apply or not changes:
-        return
+    if apply and changes:
+        _apply_blank_values_cleanup(session, changes, yes)
+    if unreadable:
+        # the parseable values are cleaned above; the exit code says that the rest still needs a look
+        raise click.ClickException(
+            f"{len(unreadable)} resource(s) have extras that could not be parsed, see above. Fix them by hand."
+        )
+
+
+def _apply_blank_values_cleanup(session, changes, yes):
+    """Remove and rewrite the values, then reindex the datasets they belong to; a failed reindex fails the command."""
+    from ckan.lib import search
+    from ckanext.gdi_userportal import blank_values_cleanup
+
     if not yes:
         click.confirm("Change these values? This cannot be undone.", abort=True)
 
@@ -398,15 +410,17 @@ def clean_blank_values(apply, yes):
         raise
     click.echo(click.style(f"Changed {changed} value(s).", fg="green"))
 
+    names = {change.package_id: change.package_name for change in changes}
     failed = []
-    for package_id in dict.fromkeys(change.package_id for change in changes):
+    for package_id, package_name in names.items():
         try:
             search.rebuild(package_id=package_id)
         except Exception as error:  # the data is already clean; say which documents are stale
             failed.append(package_id)
-            click.echo(click.style(f"  could not reindex {package_id}: {error}", fg="yellow"))
+            click.echo(click.style(f"  could not reindex {package_name} ({package_id}): {error}", fg="yellow"))
     if failed:
         click.echo(click.style("Run `ckan search-index rebuild` to refresh the index.", fg="yellow"))
+        raise click.ClickException(f"{len(failed)} dataset(s) could not be reindexed; the values are changed.")
 
 
 def get_commands():
