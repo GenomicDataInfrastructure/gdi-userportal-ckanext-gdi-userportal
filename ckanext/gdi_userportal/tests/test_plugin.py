@@ -52,6 +52,7 @@ To temporary patch the CKAN configuration for the duration of a test you can use
         pass
 """
 import json
+import logging
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -523,18 +524,40 @@ def test_before_dataset_index_handles_malformed_resource_access_services():
     assert {"http://example.org/spec", "Specification"} <= set(result["text"])
 
 
-def test_before_dataset_index_is_not_stopped_by_translations_that_cannot_be_read():
-    plugin_instance = plugin.GdiUserPortalPlugin()
-    show = MagicMock(side_effect=RuntimeError("no database"))
-    patched = patch(
+def _term_translation_show(show):
+    return patch(
         "ckanext.gdi_userportal.plugin.toolkit.get_action",
         side_effect=lambda action_name: show if action_name == "term_translation_show" else MagicMock(),
     )
 
-    with patched:
-        result = plugin_instance.before_dataset_index({"extras_code_values": json.dumps(["http://x.org/a"])})
 
+def test_a_failed_translation_lookup_is_tried_once_more_and_its_labels_are_indexed(caplog):
+    show = MagicMock(side_effect=[RuntimeError("a blip"), [_row("http://x.org/a", "A label")]])
+
+    with caplog.at_level(logging.WARNING), _term_translation_show(show):
+        result = plugin.GdiUserPortalPlugin().before_dataset_index(
+            {"id": "pkg-1", "extras_code_values": json.dumps(["http://x.org/a"])}
+        )
+
+    assert show.call_count == 2
+    assert "A label" in result["text"]
+    assert "vocab_labels_missing" not in result
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def test_a_dataset_whose_labels_cannot_be_read_is_indexed_marked_and_logged_with_its_id(caplog):
+    show = MagicMock(side_effect=RuntimeError("no database"))
+
+    with caplog.at_level(logging.ERROR), _term_translation_show(show):
+        result = plugin.GdiUserPortalPlugin().before_dataset_index(
+            {"id": "pkg-42", "extras_code_values": json.dumps(["http://x.org/a"])}
+        )
+
+    assert show.call_count == 2
     assert result["text"] == ["http://x.org/a"]
+    assert result["vocab_labels_missing"] == ["true"]
+    errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == 1 and "pkg-42" in errors[0]
 
 
 def test_dataset_facets_include_dataset_series_title():

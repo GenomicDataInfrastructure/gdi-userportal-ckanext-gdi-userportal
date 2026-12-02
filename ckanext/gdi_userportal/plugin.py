@@ -386,12 +386,12 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
             return value
 
     def _labels_of(self, terms):
-        """The labels the term translations have for each of the terms; none when they cannot be read."""
+        """The labels of the terms. A failed lookup is tried once more; the second failure is raised."""
         try:
             return get_all_translations(terms)
-        except Exception:  # noqa: BLE001 - a dataset is indexed without the labels
-            log.exception("Failed to load term translations for Solr indexing")
-            return {}
+        except Exception:  # noqa: BLE001 - tried once more before the dataset is indexed without the labels
+            log.warning("Retrying the term translations for Solr indexing", exc_info=True)
+            return get_all_translations(terms)
 
     def _dataset_fields(self, data_dict):
         """The fields of the schema of this dataset type. A schema that cannot be read raises: a document indexed
@@ -432,6 +432,18 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
 
         # what is indexed under which Solr field follows the "solr" key of the fields in the schema (indexing.py)
         fields = self._dataset_fields(data_dict)
+        labels_missing = []
+
+        def labels(terms):
+            try:
+                return self._labels_of(terms)
+            except Exception:  # noqa: BLE001 - the dataset is indexed without labels, and marked so
+                labels_missing.append(True)
+                log.exception(
+                    "Dataset %s is indexed without the labels of its terms: the term translations could not be read",
+                    data_dict.get("id") or data_dict.get("name"),
+                )
+                return {}
         data_dict = indexing.normalise_all(data_dict, fields)
 
         data_dict = indexing.canonicalise_uris_all(data_dict, fields)
@@ -446,10 +458,13 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
         data_dict = indexing.free_text_all(
             data_dict,
             fields,
-            translate=self._labels_of,
+            translate=labels,
             resource_fields=schema_access.resource_fields(data_dict.get("type")),
         )
         data_dict = indexing.keep_one_value_all(data_dict, fields)
+        if labels_missing:
+            # a vocab_* field (a dynamic field of solr/schema.xml): the datasets to reindex are the ones with it
+            data_dict["vocab_labels_missing"] = ["true"]
 
         return data_dict
 
