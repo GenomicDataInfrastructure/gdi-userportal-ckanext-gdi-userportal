@@ -109,6 +109,16 @@ def test_nothing_is_hidden_when_the_profile_is_enabled(session):
     assert visibility.hidden_source_ids(session, ["healthdcat_r8"]) == [GDI_SOURCE]
 
 
+def test_a_config_that_mentions_the_key_without_naming_a_profile_is_not_hidden(session):
+    # the SQL pre-filter matches the text; the JSON key decides
+    session.execute(
+        text("INSERT INTO harvest_source VALUES ('src-note', 'Note', 1, :config)"),
+        {"config": json.dumps({"description": "metadata_profile: healthdcat_r8"})},
+    )
+
+    assert "src-note" not in visibility.hidden_source_ids(session, ["gdi_current"])
+
+
 def test_with_no_enabled_profile_every_source_that_names_one_is_hidden(session):
     # configured_profiles never returns an empty list; this is the lower layer's own answer
     assert sorted(visibility.hidden_source_ids(session, [])) == sorted([R8_SOURCE, GDI_SOURCE])

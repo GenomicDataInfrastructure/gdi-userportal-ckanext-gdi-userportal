@@ -109,8 +109,13 @@ def find_sources_with_retired_profile(session, enabled):
     if not table_exists(session, "harvest_source"):
         return []
     sources = []
+    # The LIKE only narrows the rows to those whose config mentions the key; the JSON check below decides.
     for source_id, title, active, config in session.execute(
-        text("SELECT id, title, active, config FROM harvest_source ORDER BY title, id")
+        text(
+            "SELECT id, title, active, config FROM harvest_source "
+            "WHERE config LIKE :mentions ORDER BY title, id"
+        ),
+        {"mentions": f"%{SOURCE_METADATA_PROFILE_KEY}%"},
     ):
         try:
             parsed = json.loads(config) if config else {}

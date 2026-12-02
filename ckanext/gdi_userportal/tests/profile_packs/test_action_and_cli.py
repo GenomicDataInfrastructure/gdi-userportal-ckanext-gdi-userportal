@@ -113,6 +113,15 @@ def test_the_rules_of_a_profile_are_loaded_once():
 # --- the prune command -------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def fresh_table_cache():
+    from ckanext.gdi_userportal.profile_packs import prune as profile_prune
+
+    profile_prune.reset_table_cache()
+    yield
+    profile_prune.reset_table_cache()
+
+
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://")
