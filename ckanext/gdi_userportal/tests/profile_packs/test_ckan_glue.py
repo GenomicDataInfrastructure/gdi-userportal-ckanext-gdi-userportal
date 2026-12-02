@@ -1,0 +1,118 @@
+# SPDX-FileCopyrightText: 2026 Stichting Health-RI
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+The places where the profile packs meet CKAN, checked against the real CKAN code:
+
+- the indexing of agents, the contact point and the repeated subfields (``plugin.before_dataset_index``)
+  fills exactly the Solr fields that ``solr_schema.flattened_field_names`` lists;
+- the empty value of a series field stops its validator chain (``ignore_empty``), so nothing is stored;
+- the harvest source lookup of a page is asked once per source for each request, the answers kept.
+
+They need CKAN and the extension's requirements, so they are skipped without them. In a CKAN 2.11 environment:
+
+    python -I -m pytest -p no:ckan ckanext/gdi_userportal/tests/profile_packs/test_ckan_glue.py
+"""
+
+import json
+
+import pytest
+
+pytest.importorskip("ckan")
+
+from flask import Flask  # noqa: E402
+from ckan.lib.navl.dictization_functions import missing, validate  # noqa: E402
+from ckan.lib.navl.validators import ignore_empty  # noqa: E402
+
+from ckanext.gdi_userportal import helpers, profile_visibility  # noqa: E402
+from ckanext.gdi_userportal.plugin import GdiUserPortalPlugin  # noqa: E402
+from ckanext.gdi_userportal.profile_packs import generator, solr_schema  # noqa: E402
+
+INDEXED_PREFIXES = (
+    "publisher_",
+    "creator_",
+    "contact_point_",
+    "qualified_relation_",
+    "quality_annotation_",
+    "retention_period_",
+)
+
+
+def test_the_plugin_fills_exactly_the_flattened_fields_that_schema_xml_is_checked_against():
+    agent = {
+        "name": "Ann",
+        "uri": "http://a",
+        "email": "a@example.org",
+        "url": "http://a.example.org",
+        "type": "organisation",
+        "identifier": "id-1",
+        "country": "NL",
+    }
+    record = {
+        "name": "x",
+        "publisher": json.dumps([agent]),
+        "creator": json.dumps([agent]),
+        "contact": json.dumps([{"name": "Bob", "uri": "http://c", "email": "b@example.org", "identifier": "j", "url": "http://cu"}]),
+        "qualified_relation": json.dumps([{"uri": "http://q", "relation": "http://r", "role": "x"}]),
+        "quality_annotation": json.dumps([{"body": "b", "target": "t", "motivated_by": "m"}]),
+        "retention_period": json.dumps([{"start": "2020", "end": "2030"}]),
+    }
+
+    indexed = GdiUserPortalPlugin().before_dataset_index(dict(record))
+
+    filled = {key for key in indexed if key not in record and key.startswith(INDEXED_PREFIXES)}
+    assert filled == set(solr_schema.flattened_field_names())
+
+
+@pytest.mark.parametrize("value", ["", []])
+def test_an_empty_series_value_stops_the_chain_before_the_validators_that_would_store_it(value):
+    fields = generator.build_schema(["healthdcat_r8"]).schema["dataset_fields"]
+    (in_series,) = [f for f in fields if f["field_name"] == "in_series"]
+    assert in_series["validators"].split()[0] == "ignore_empty"
+
+    reached = []
+
+    def stored(key, data, errors, context):
+        reached.append(data.get(key))
+
+    validate({"in_series": value}, {"in_series": [ignore_empty, stored]})
+
+    # What ignore_empty guarantees: the validators after it do not run. An empty list stays in the validated
+    # data as [] (not checked here: whether that is written is decided after validation, which needs a database).
+    assert reached == []
+
+
+def test_a_series_value_that_is_missing_stops_the_chain_too_and_a_value_reaches_the_validator():
+    reached = []
+
+    def stored(key, data, errors, context):
+        reached.append(data.get(key))
+
+    result, _ = validate({}, {"in_series": [ignore_empty, stored]})
+    assert reached == [] and "in_series" not in result
+
+    validate({"in_series": ["series-id"]}, {"in_series": [ignore_empty, stored]})
+    assert reached == [["series-id"]]
+
+
+def test_the_source_lookup_of_a_request_is_asked_once_per_source_and_keeps_the_unknown_ones(monkeypatch):
+    asked = []
+
+    def source_profiles(session, ids):
+        asked.append(sorted(ids))
+        known = {"known": "gdi_current", "plain": None}
+        return {source_id: known[source_id] for source_id in ids if source_id in known}
+
+    monkeypatch.setattr(profile_visibility, "source_profiles", source_profiles)
+    app = Flask(__name__)
+
+    with app.app_context():
+        assert helpers._source_profiles(["known", "gone", "plain"]) == {"known": "gdi_current", "plain": None}
+        assert helpers._source_profiles(["gone", "known"]) == {"known": "gdi_current"}  # the unknown one stays unknown
+        assert helpers._source_profiles(["plain"]) == {"plain": None}
+        assert asked == [["gone", "known", "plain"]]
+
+    with app.app_context():  # the next request asks again
+        helpers._source_profiles(["known"])
+    assert asked[-1] == ["known"]

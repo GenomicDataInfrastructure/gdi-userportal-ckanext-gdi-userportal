@@ -13,6 +13,7 @@ These need CKAN and this extension importable, but no database and no running CK
 Without CKAN the module is skipped. The prune command runs against SQLite.
 """
 
+import json
 import logging
 from types import SimpleNamespace
 from unittest import mock
@@ -23,12 +24,13 @@ pytest.importorskip("ckan")
 pytest.importorskip("sqlalchemy")
 
 from click.testing import CliRunner  # noqa: E402
-from ckan.logic import ValidationError  # noqa: E402
+from ckan.logic import NotAuthorized, ValidationError  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
-from ckanext.gdi_userportal import cli  # noqa: E402
+from ckanext.gdi_userportal import cli, conformance_service  # noqa: E402
 from ckanext.gdi_userportal.logic.action import get as get_module  # noqa: E402
+from ckanext.gdi_userportal.logic.auth import get as auth_module  # noqa: E402
 
 from test_conformance import NON_PUBLIC, non_public_dataset  # noqa: E402
 
@@ -68,9 +70,73 @@ def test_the_action_reads_the_dataset_through_package_show_with_a_copy_of_the_co
     assert passed is not context  # package_show writes into the context it is given
 
 
-def test_a_dataset_series_is_rejected():
-    with pytest.raises(ValidationError, match="only computed for datasets"):
-        run_action(dataset(type="dataset_series"), BOTH, {"id": "one"})
+def test_a_record_that_is_neither_a_dataset_nor_a_series_is_rejected():
+    with pytest.raises(ValidationError, match="only computed for datasets and dataset series"):
+        run_action(dataset(type="showcase"), BOTH, {"id": "one"})
+
+
+def test_a_dataset_series_is_judged_on_its_mandatory_properties_and_has_no_access_layer():
+    ok, _ = run_action(
+        dataset(
+            type="dataset_series",
+            title="A series",
+            notes="What the series holds",
+            applicable_legislation=["http://data.europa.eu/eli/reg/2025/327/oj"],
+        ),
+        BOTH,
+        {"id": "one"},
+    )
+    bad, _ = run_action(dataset(type="dataset_series"), BOTH, {"id": "one"})
+
+    assert (ok["type"], ok["access_layer"], ok["distributions"]) == ("dataset_series", None, [])
+    assert ok["conformant_profiles"] == ["healthdcat_r8", "gdi_current"]
+    assert bad["conformant_profiles"] == ["gdi_current"]
+    assert bad["profiles"]["healthdcat_r8"]["missing"][0]["property"] == "applicable legislation"
+
+
+def test_the_action_judges_every_distribution_samples_and_analytics_included():
+    record = dataset(
+        sample=["https://example.org/s"],
+        resources=[
+            {"id": "r1", "url": "https://example.org/p", "uri": "https://example.org/p"},
+            {"id": "r2", "url": "https://example.org/s", "uri": "https://example.org/s"},
+        ],
+    )
+
+    result, _ = run_action(record, BOTH, {"id": "one"})
+
+    assert [(item["id"], item["kind"], item["conformant_profiles"]) for item in result["distributions"]] == [
+        ("r1", "distribution", ["gdi_current"]),
+        ("r2", "sample", ["gdi_current"]),
+    ]
+
+
+def test_without_a_harvest_source_every_enabled_profile_applies():
+    result, _ = run_action(dataset(), BOTH, {"id": "one"})
+
+    assert result["applicable_profiles"] == ["healthdcat_r8", "gdi_current"]
+    assert (result["basis"], result["source_profile"]) == ("enabled", None)
+
+
+def test_the_profile_of_the_harvest_source_is_the_one_that_applies():
+    record = dataset(extras=[{"key": "harvest_source_id", "value": "s1"}])
+
+    with mock.patch.object(get_module, "_source_profiles", lambda ids: {"s1": "gdi_current"}):
+        result, _ = run_action(record, BOTH, {"id": "one"})
+
+    assert result["applicable_profiles"] == ["gdi_current"]
+    assert (result["basis"], result["source_profile"]) == ("source", "gdi_current")
+    assert set(result["profiles"]) == {"healthdcat_r8", "gdi_current"}  # the answer for every profile stays complete
+
+
+def test_a_source_whose_profile_is_not_enabled_leaves_the_action_nothing_to_check():
+    record = dataset(extras=[{"key": "harvest_source_id", "value": "s1"}])
+
+    with mock.patch.object(get_module, "_source_profiles", lambda ids: {"s1": "healthdcat_r8"}):
+        result, _ = run_action(record, {"ckanext.dcat.metadata_profiles": "gdi_current"}, {"id": "one"})
+
+    assert result["applicable_profiles"] == []
+    assert (result["basis"], result["source_profile"]) == ("source", "healthdcat_r8")
 
 
 def test_the_action_answers_for_every_enabled_profile_and_names_the_main_one():
@@ -104,11 +170,215 @@ def test_a_deployment_without_generated_config_is_gdi_current_only(config):
     assert result["main_profile"] == "gdi_current"
 
 
-def test_the_rules_of_a_profile_are_loaded_once():
-    get_module._conformance_rules.cache_clear()
+# --- the report action and its command ---------------------------------------------------
 
-    assert get_module._conformance_rules("healthdcat_r8") is get_module._conformance_rules("healthdcat_r8")
-    assert get_module._conformance_rules.cache_info().misses == 1
+
+def report_datasets():
+    return [
+        {"id": "d1", "name": "one", "title": "One", "type": "dataset", **non_public_dataset()},
+        {"id": "d2", "name": "two", "title": "Two", "type": "dataset"},
+    ]
+
+
+def search_result(query):
+    """What package_search answers: the datasets for a dataset query, nothing for a series query."""
+    records = report_datasets() if query["fq"].endswith(":dataset") else []
+    return {"count": len(records), "results": records}
+
+
+def run_report(config, data_dict=None, context=None, check_access=None):
+    package_search = mock.MagicMock(side_effect=lambda ctx, query: search_result(query))
+    toolkit = SimpleNamespace(
+        get_action=mock.MagicMock(return_value=package_search),
+        check_access=check_access or mock.MagicMock(),
+        config=config,
+        ValidationError=ValidationError,
+    )
+    with mock.patch.object(get_module, "toolkit", toolkit):
+        result = get_module.gdi_metadata_profile_conformance_report(
+            context if context is not None else {"user": "u"}, data_dict
+        )
+    return result, toolkit, package_search
+
+
+def test_the_report_checks_access_before_it_searches():
+    context = {"user": "u"}
+    _, toolkit, _ = run_report(BOTH, {"profile": ""}, context)
+
+    toolkit.check_access.assert_called_once_with("gdi_metadata_profile_conformance_report", context, {"profile": ""})
+
+
+def test_a_user_who_may_not_read_the_report_gets_no_search_and_no_data():
+    denied = mock.MagicMock(side_effect=NotAuthorized("sysadmins only"))
+
+    with pytest.raises(NotAuthorized):
+        run_report(BOTH, None, None, denied)
+
+    denied.assert_called_once()
+
+
+def test_the_report_action_lists_what_does_not_conform():
+    result, toolkit, _ = run_report(BOTH)
+
+    assert (result["checked"], result["checked_series"], result["checked_distributions"]) == (2, 0, 1)
+    assert result["profiles"]["gdi_current"]["datasets"]["non_conformant"] == 0
+    (entry,) = result["profiles"]["healthdcat_r8"]["datasets"]["items"]
+    assert entry["name"] == "two"
+    assert "access rights is missing" in entry["reason"]
+    (distribution,) = result["profiles"]["healthdcat_r8"]["distributions"]["items"]
+    assert (distribution["dataset"], distribution["missing"]) == ("one", ["access URL", "applicable legislation"])
+    toolkit.get_action.assert_called_once_with("package_search")
+
+
+def test_the_report_action_checks_each_record_against_the_profile_of_its_source():
+    sources = {"s-gdi": "gdi_current"}
+    datasets = [
+        {"id": "d1", "name": "one", "type": "dataset", "extras": [{"key": "harvest_source_id", "value": "s-gdi"}]},
+        {"id": "d2", "name": "two", "type": "dataset"},
+    ]
+    toolkit = SimpleNamespace(
+        get_action=mock.MagicMock(
+            return_value=lambda ctx, query: {"count": 2, "results": datasets} if query["fq"].endswith(":dataset") else {"count": 0, "results": []}
+        ),
+        check_access=mock.MagicMock(),
+        config=BOTH,
+        ValidationError=ValidationError,
+    )
+
+    with mock.patch.object(get_module, "toolkit", toolkit), mock.patch.object(get_module, "_source_profiles", lambda ids: sources):
+        result = get_module.gdi_metadata_profile_conformance_report({"user": "u"}, None)
+
+    assert result["profiles"]["healthdcat_r8"]["datasets"]["checked"] == 1  # the one made by hand
+    assert result["profiles"]["gdi_current"]["datasets"]["checked"] == 2
+
+
+def test_the_report_action_searches_with_a_copy_of_the_context():
+    context = {"user": "u", "keep": "me"}
+    _, _, package_search = run_report(BOTH, None, context)
+
+    (passed, _), _ = package_search.call_args
+    assert passed == context
+    assert passed is not context  # package_search writes into the context it is given
+
+
+def test_the_report_action_caps_the_listed_items_and_says_so():
+    failing = [{"id": f"f{i}", "name": f"f{i}", "type": "dataset"} for i in range(3)]
+    toolkit = SimpleNamespace(
+        get_action=mock.MagicMock(return_value=lambda ctx, query: answering(failing)(query)),
+        check_access=mock.MagicMock(),
+        config=BOTH,
+        ValidationError=ValidationError,
+    )
+
+    with mock.patch.object(get_module, "toolkit", toolkit):
+        result = get_module.gdi_metadata_profile_conformance_report({"user": "u"}, {"max_items": 2})
+
+    section = result["profiles"]["healthdcat_r8"]["datasets"]
+    assert (section["checked"], section["non_conformant"], len(section["items"]), section["truncated"]) == (3, 3, 2, True)
+    assert (result["truncated"], result["max_items"]) == (True, 2)
+
+
+def test_the_report_action_lists_up_to_a_thousand_items_by_default():
+    assert get_module._report_max_items(None) == conformance_service.REPORT_MAX_ITEMS == 1000
+    assert get_module._report_max_items("") == 1000
+    assert get_module._report_max_items("250") == 250
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "lots", [], 1.5 + 0j])
+def test_the_report_action_rejects_a_max_items_that_is_not_a_whole_number_of_at_least_one(value):
+    with pytest.raises(ValidationError, match="max_items"):
+        run_report(BOTH, {"max_items": value})
+
+
+def test_the_report_action_asks_the_search_for_no_facets():
+    _, _, package_search = run_report(BOTH)
+
+    assert package_search.call_args_list and all(call.args[1]["facet"] == "false" for call in package_search.call_args_list)
+
+
+def test_the_report_action_can_be_limited_to_an_enabled_profile():
+    result, _, _ = run_report(BOTH, {"profile": " gdi_current "})
+
+    assert list(result["profiles"]) == ["gdi_current"]
+
+
+def test_the_report_action_rejects_a_profile_that_is_not_enabled():
+    with pytest.raises(ValidationError, match="not enabled"):
+        run_report({"ckanext.dcat.metadata_profiles": "gdi_current"}, {"profile": "healthdcat_r8"})
+
+
+def test_only_sysadmins_pass_the_report_auth_function():
+    with mock.patch.object(auth_module, "toolkit", SimpleNamespace(_=lambda text: text)):
+        outcome = auth_module.gdi_metadata_profile_conformance_report({}, {})
+
+    assert outcome["success"] is False
+
+
+def answering(records):
+    """A package_search that answers the dataset query with ``records`` and the series query with nothing."""
+    return lambda query: {"count": len(records), "results": records} if query["fq"].endswith(":dataset") else {"count": 0, "results": []}
+
+
+def conformance_command(args, answer=search_result):
+    """Run ``profiles conformance`` over ``answer`` as the site user; returns the result and the search calls."""
+    calls = []
+
+    def get_action(name):
+        if name == "get_site_user":
+            return lambda context, data_dict: {"name": "site-user"}
+        assert name == "package_search"
+
+        def search(context, query):
+            calls.append((context, query))
+            return answer(query)
+
+        return search
+
+    with mock.patch("ckan.plugins.toolkit.get_action", get_action, create=True), mock.patch(
+        "ckan.plugins.toolkit.check_access", mock.MagicMock(), create=True
+    ), mock.patch("ckan.plugins.toolkit.config", BOTH, create=True):
+        result = CliRunner().invoke(cli.gdi_userportal, ["profiles", "conformance", *args])
+    return result, calls
+
+
+def test_the_command_prints_what_does_not_conform():
+    result, calls = conformance_command([])
+
+    assert result.exit_code == 0
+    assert "Checked 2 dataset(s), 0 series and 1 distribution(s)" in result.output
+    assert "healthdcat_r8: 1 of 2 dataset(s) do not conform; 1 of 1 distribution(s) do not conform" in result.output
+    assert "  one / " in result.output  # the distribution, under its dataset
+    assert "gdi_current: all conform (2 dataset(s), 0 series, 1 distribution(s))" in result.output
+    assert calls and all(context == {"user": "site-user"} for context, _ in calls)
+
+
+def test_the_command_can_print_json_for_one_profile():
+    result, calls = conformance_command(["--profile", "gdi_current", "--json"])
+
+    assert result.exit_code == 0
+    profiles = json.loads(result.output)["profiles"]
+    assert list(profiles) == ["gdi_current"]
+    assert profiles["gdi_current"]["datasets"] == {"checked": 2, "non_conformant": 0, "items": []}
+    assert "truncated" not in json.loads(result.output)
+    assert calls and all(context == {"user": "site-user"} for context, _ in calls)
+
+
+def test_the_command_reports_a_profile_that_is_not_enabled_without_a_traceback():
+    result, _ = conformance_command(["--profile", "x"])
+
+    assert result.exit_code == 1
+    assert "not enabled" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_the_command_lists_every_item_the_action_would_cap():
+    failing = [{"id": f"f{i}", "name": f"f{i}", "title": f"F{i}", "type": "dataset"} for i in range(3)]
+
+    with mock.patch.object(conformance_service, "REPORT_MAX_ITEMS", 2):  # the action would list two of the three
+        result, _ = conformance_command([], answering(failing))
+
+    assert result.exit_code == 0
+    assert all(f"  f{i}" in result.output for i in range(3))
 
 
 # --- the prune command -------------------------------------------------------------------
