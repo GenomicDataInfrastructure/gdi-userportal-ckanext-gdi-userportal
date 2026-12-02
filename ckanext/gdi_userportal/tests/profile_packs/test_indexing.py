@@ -585,3 +585,13 @@ def test_keep_one_value_keeps_zero_as_the_first_value_instead_of_the_next_one():
     assert indexing.keep_one_value({"dcat_type": [0, "a"]}, single())["dcat_type"] == "0"
     assert indexing.keep_one_value({"dcat_type": [False]}, single())["dcat_type"] == "False"
     assert indexing.keep_one_value({"dcat_type": ["", "a"]}, single())["dcat_type"] == "a"
+
+
+# -- a text that starts like a list but is not JSON ----------------------------------------------------
+
+
+def test_a_text_that_starts_like_a_list_but_is_not_json_is_one_value():
+    assert indexing.values_of("[not-json") == ["[not-json"]
+    assert indexing.flatten({"contact": {"name": "Desk", "url": "[not-json"}}, contact())["contact_point_url"] == [
+        "[not-json"
+    ]
