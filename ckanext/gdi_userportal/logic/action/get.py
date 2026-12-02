@@ -7,6 +7,7 @@
 
 # -*- coding: utf-8 -*-
 
+import copy
 import json
 
 from ckan import model
@@ -62,8 +63,9 @@ def enhanced_package_search(context, data_dict) -> dict:
     values_to_translate = collect_search_values_to_translate(result)
     lang = get_request_language()
     translations = get_translations(values_to_translate, lang=lang)
+    # a row keeps the keys its record has; only enhanced_package_show gives every schema field a key (fill_absent)
     result["results"] = [
-        replace_package(package, translations, lang=lang)
+        replace_package(package, translations, lang=lang, fill_absent=False)
         for package in result["results"]
     ]
     if "search_facets" in result.keys():
@@ -253,6 +255,28 @@ def conformance_report_for(context, profile, max_items=None) -> dict:
     return conformance_service.conformance_report(
         package_search, toolkit.config, [profile] if profile else None, _source_profiles, max_items=max_items
     )
+
+
+@toolkit.side_effect_free
+def gdi_terms_to_translate(context, data_dict) -> dict:
+    """
+    The values of a dataset that are terms with a label, as the schema says (``translate`` fields and the
+    translated subfields of agents, in the dataset and in its distributions).
+
+    Used by a harvester to look up and store the labels of the vocabulary terms a harvested dataset links to,
+    before the dataset is saved: it is the same list the API translates, so every label it sends out is stored.
+    Sysadmins only (a harvester calls it without authorisation checks).
+
+    :param package: the dataset as a dict; it is not changed
+    """
+    toolkit.check_access("gdi_terms_to_translate", context, data_dict)
+    package = (data_dict or {}).get("package")
+    if not isinstance(package, dict):
+        raise toolkit.ValidationError({"package": ["Missing value"]})
+
+    record = copy.deepcopy(package)
+    record["resources"] = [resource for resource in record.get("resources") or [] if isinstance(resource, dict)]
+    return {"terms": sorted(str(term) for term in collect_values_to_translate(record) if isinstance(term, str))}
 
 
 @toolkit.side_effect_free

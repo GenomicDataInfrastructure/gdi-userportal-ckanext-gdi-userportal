@@ -365,6 +365,73 @@ def conformance(profile, as_json):
         click.echo(line)
 
 
+@gdi_userportal.command("clean-blank-values")
+@click.option("--apply", "apply", is_flag=True, help="Remove the empty values. Without it nothing is changed.")
+@click.option("--yes", "-y", is_flag=True, help="With --apply: do not ask for confirmation")
+def clean_blank_values(apply, yes):
+    """List the empty values stored with datasets and resources, and with --apply remove them.
+
+    Datasets are saved without empty values now; this cleans up what was saved before: an extra that is
+    empty (``""``, ``[]``, ``{"en": "", "nl": ""}``) is removed, one with empty parts is rewritten without
+    them. Only the fields of the dataset schema are looked at. A dry run unless --apply is given.
+    """
+    import ckan.model as model
+    from ckanext.gdi_userportal import blank_values_cleanup, schema_access
+    from ckanext.gdi_userportal.logic.action import blank_values as blank_values_action
+
+    def field_names(dataset_type):
+        schema = schema_access.dataset_schema(dataset_type)
+        dataset = {f.get("field_name") for f in schema.get("dataset_fields") or []} - blank_values_action.core_dataset_fields()
+        resource = {f.get("field_name") for f in schema.get("resource_fields") or []} - blank_values_action.core_resource_fields()
+        return dataset, resource
+
+    session = model.Session
+    try:
+        changes = blank_values_cleanup.find_changes(session, field_names)
+    except schema_access.DatasetSchemaUnavailable as error:
+        raise click.ClickException(f"{error}; nothing was changed") from error
+    unreadable = blank_values_cleanup.find_unreadable(session)
+    for line in blank_values_cleanup.format_report(changes, deleting=apply, unreadable=unreadable):
+        click.echo(line)
+
+    if apply and changes:
+        _apply_blank_values_cleanup(session, changes, yes)
+    if unreadable:
+        # the parseable values are cleaned above; the exit code says that the rest still needs a look
+        raise click.ClickException(
+            f"{len(unreadable)} resource(s) have extras that could not be parsed, see above. Fix them by hand."
+        )
+
+
+def _apply_blank_values_cleanup(session, changes, yes):
+    """Remove and rewrite the values, then reindex the datasets they belong to; a failed reindex fails the command."""
+    from ckan.lib import search
+    from ckanext.gdi_userportal import blank_values_cleanup
+
+    if not yes:
+        click.confirm("Change these values? This cannot be undone.", abort=True)
+
+    try:
+        changed = blank_values_cleanup.apply_changes(session, changes)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    click.echo(click.style(f"Changed {changed} value(s).", fg="green"))
+
+    names = {change.package_id: change.package_name for change in changes}
+    failed = []
+    for package_id, package_name in names.items():
+        try:
+            search.rebuild(package_id=package_id)
+        except Exception as error:  # the data is already clean; say which documents are stale
+            failed.append(package_id)
+            click.echo(click.style(f"  could not reindex {package_name} ({package_id}): {error}", fg="yellow"))
+    if failed:
+        click.echo(click.style("Run `ckan search-index rebuild` to refresh the index.", fg="yellow"))
+        raise click.ClickException(f"{len(failed)} dataset(s) could not be reindexed; the values are changed.")
+
+
 def get_commands():
     """Return CLI commands for this extension."""
     return [gdi_userportal]

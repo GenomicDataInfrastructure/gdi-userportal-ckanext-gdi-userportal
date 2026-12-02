@@ -6,7 +6,7 @@
 The places where the profile packs meet CKAN, checked against the real CKAN code:
 
 - the indexing of agents, the contact point and the repeated subfields (``plugin.before_dataset_index``)
-  fills exactly the Solr fields that ``solr_schema.flattened_field_names`` lists;
+  fills exactly the Solr fields that ``schema_fields.flattened_solr_fields`` lists for the dataset schema;
 - the empty value of a series field stops its validator chain (``ignore_empty``), so nothing is stored;
 - the harvest source lookup of a page is asked once per source for each request, the answers kept.
 
@@ -27,7 +27,8 @@ from ckan.lib.navl.validators import ignore_empty  # noqa: E402
 
 from ckanext.gdi_userportal import helpers, profile_visibility  # noqa: E402
 from ckanext.gdi_userportal.plugin import GdiUserPortalPlugin  # noqa: E402
-from ckanext.gdi_userportal.profile_packs import generator, solr_schema  # noqa: E402
+from ckanext.gdi_userportal.profile_packs import generator  # noqa: E402
+from ckanext.gdi_userportal.profile_packs.schema_fields import flattened_solr_fields  # noqa: E402
 
 INDEXED_PREFIXES = (
     "publisher_",
@@ -39,7 +40,17 @@ INDEXED_PREFIXES = (
 )
 
 
-def test_the_plugin_fills_exactly_the_flattened_fields_that_schema_xml_is_checked_against():
+@pytest.fixture
+def generated_schema():
+    """The dataset schema scheming would hold, as the generator makes it, for the indexing of the plugin."""
+    from unittest.mock import patch
+
+    schema = generator.build_schema(["gdi_current", "healthdcat_r8"]).schema
+    with patch("ckanext.gdi_userportal.schema_access.dataset_schema", side_effect=lambda t=None: schema):
+        yield schema
+
+
+def test_the_plugin_fills_exactly_the_flattened_fields_that_schema_xml_is_checked_against(generated_schema):
     agent = {
         "name": "Ann",
         "uri": "http://a",
@@ -62,7 +73,8 @@ def test_the_plugin_fills_exactly_the_flattened_fields_that_schema_xml_is_checke
     indexed = GdiUserPortalPlugin().before_dataset_index(dict(record))
 
     filled = {key for key in indexed if key not in record and key.startswith(INDEXED_PREFIXES)}
-    assert filled == set(solr_schema.flattened_field_names())
+    expected = {name for name in flattened_solr_fields(generated_schema["dataset_fields"]) if name.startswith(INDEXED_PREFIXES)}
+    assert filled == expected
 
 
 @pytest.mark.parametrize("value", ["", []])
