@@ -60,6 +60,10 @@ MULTIPLE_VALIDATORS = {"scheming_multiple_choice", "scheming_multiple_text", "se
 # Attributes of a field that are compared, with the value Solr uses when the attribute is absent.
 ATTRIBUTES = {"type": None, "multiValued": False, "indexed": True, "stored": True, "docValues": None}
 
+# A change of one of these changes how the values are indexed. Datasets indexed before it keep the old
+# index, and Lucene rejects updates to a field whose index structure differs, until the core is rebuilt.
+REINDEX_ATTRIBUTES = ("type", "multiValued", "indexed", "docValues")
+
 
 class SolrSchemaError(Exception):
     pass
@@ -219,13 +223,50 @@ def _normalised(spec: dict) -> dict:
     return {key: spec.get(key, default) for key, default in ATTRIBUTES.items()}
 
 
-def _differs(wanted: dict, live: dict) -> bool:
+def _changes(wanted: dict, live: dict) -> List[Tuple[str, object, object]]:
+    """The compared attributes whose value differs, as (attribute, live value, wanted value)."""
     wanted, live = _normalised(wanted), _normalised(live)
-    return any(wanted[key] != live[key] for key in ATTRIBUTES if wanted[key] is not None)
+    return [(key, live[key], wanted[key]) for key in ATTRIBUTES if wanted[key] is not None and wanted[key] != live[key]]
 
 
-def plan(wanted: SolrSchema, live: SolrSchema) -> Tuple[List[Command], List[str]]:
-    """The Schema API commands that bring the core to the wanted schema, and the problems that need more."""
+def _needs_reindex(changes: List[Tuple[str, object, object]]) -> bool:
+    return any(key in REINDEX_ATTRIBUTES for key, _, _ in changes)
+
+
+def _format_changes(changes: List[Tuple[str, object, object]]) -> str:
+    return ", ".join("%s %s -> %s" % (key, _show(old), _show(new)) for key, old, new in changes)
+
+
+def _show(value) -> str:
+    if value is None:
+        return "absent"
+    if isinstance(value, bool):
+        return str(value).lower()
+    return str(value)
+
+
+def _field_command(kind: str, spec: dict, live_spec: Optional[dict], allow_replace: bool) -> Tuple[Optional[Command], Optional[str]]:
+    """The command for one field or dynamic field, or the problem that keeps it from being applied."""
+    if live_spec is None:
+        return ("add-" + kind, spec), None
+    changes = _changes(spec, live_spec)
+    if not changes:
+        return None, None
+    if _needs_reindex(changes) and not allow_replace:
+        return None, (
+            "%s %s: %s needs a full reindex (ckan search-index rebuild), so it is not applied; "
+            "run with --allow-replace to apply it and reindex" % (kind, spec["name"], _format_changes(changes))
+        )
+    return ("replace-" + kind, spec), None
+
+
+def plan(wanted: SolrSchema, live: SolrSchema, allow_replace: bool = False) -> Tuple[List[Command], List[str]]:
+    """
+    The Schema API commands that bring the core to the wanted schema, and the problems that need more.
+
+    A field whose type, multiValued, indexed or docValues differ from the live field needs a reindex, so it
+    is a problem unless ``allow_replace`` says the reindex will follow. Other differences are replaced at once.
+    """
     commands: List[Command] = []
     problems: List[str] = []
 
@@ -244,10 +285,11 @@ def plan(wanted: SolrSchema, live: SolrSchema) -> Tuple[List[Command], List[str]
         for name, spec in wanted_group.items():
             if spec["type"] in missing_types:
                 continue
-            if name not in live_group:
-                commands.append(("add-" + kind, spec))
-            elif _differs(spec, live_group[name]):
-                commands.append(("replace-" + kind, spec))
+            command, problem = _field_command(kind, spec, live_group.get(name), allow_replace)
+            if command:
+                commands.append(command)
+            if problem:
+                problems.append(problem)
 
     live_copies = set(live.copy_fields)
     for source, dest in wanted.copy_fields:
@@ -305,10 +347,28 @@ def wait_for_solr(solr_url: str, seconds: int) -> bool:
             time.sleep(3)
 
 
-def describe(command: Command) -> str:
+def _live_spec(command: Command, live: Optional[SolrSchema]) -> dict:
+    """The live definition that a replace or add command is about; empty when the core has none."""
+    name, spec = command
+    if live is None:
+        return {}
+    group = live.dynamic_fields if "dynamic" in name else live.fields
+    return group.get(spec["name"], {})
+
+
+def _reindex_needed(command: Command, live: Optional[SolrSchema]) -> bool:
+    return command[0].startswith("replace-") and _needs_reindex(_changes(command[1], _live_spec(command, live)))
+
+
+def describe(command: Command, live: Optional[SolrSchema] = None) -> str:
+    """One line for a command; a replace names the old and the new value of every attribute that changes."""
     name, spec = command
     if name.endswith("copy-field"):
         return "%s %s -> %s" % (name, spec["source"], spec["dest"])
+    if name.startswith("replace-"):
+        changes = _changes(spec, _live_spec(command, live))
+        reindex = "; full reindex needed" if _needs_reindex(changes) else ""
+        return "%s %s (%s%s)" % (name, spec["name"], _format_changes(changes), reindex)
     flags = ", ".join("%s=%s" % (key, spec[key]) for key in ("type", "multiValued", "indexed", "stored") if key in spec)
     return "%s %s (%s)" % (name, spec["name"], flags)
 
@@ -329,6 +389,12 @@ def main(argv=None) -> int:
     parser.add_argument("--solr-url", default=os.environ.get(ENV_SOLR_URL))
     parser.add_argument("--dry-run", action="store_true", help="sync: print the changes, apply nothing")
     parser.add_argument("--wait", type=int, default=60, help="sync: seconds to wait for Solr to answer")
+    parser.add_argument(
+        "--allow-replace",
+        action="store_true",
+        help="sync: also apply a change of type, multiValued, indexed or docValues to a field that exists; "
+        "it needs 'ckan search-index rebuild' afterwards",
+    )
     args = parser.parse_args(argv)
 
     base = parse_schema_xml(args.schema_xml)
@@ -347,11 +413,12 @@ def main(argv=None) -> int:
         print("solr-schema: Solr does not answer at %s" % args.solr_url, file=sys.stderr)
         return 1
 
-    commands, problems = plan(wanted_schema(base, dataset_fields), read_live_schema(args.solr_url))
+    live = read_live_schema(args.solr_url)
+    commands, problems = plan(wanted_schema(base, dataset_fields), live, allow_replace=args.allow_replace)
     for problem in problems:
         print("solr-schema: " + problem, file=sys.stderr)
     for command in commands:
-        print("solr-schema: " + describe(command))
+        print("solr-schema: " + describe(command, live))
     if not commands:
         print("solr-schema: the core already has the wanted schema")
     elif args.dry_run:
@@ -362,6 +429,12 @@ def main(argv=None) -> int:
             "solr-schema: applied %d change(s); datasets indexed before this change keep their old "
             "index until they are reindexed: run 'ckan search-index rebuild'" % len(commands)
         )
+        if any(_reindex_needed(command, live) for command in commands):
+            print(
+                "solr-schema: a field changed type, multiValued, indexed or docValues: run "
+                "'ckan search-index rebuild' now, Lucene rejects index updates to it until then",
+                file=sys.stderr,
+            )
     return 1 if problems else 0
 
 

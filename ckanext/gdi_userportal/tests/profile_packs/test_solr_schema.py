@@ -246,7 +246,7 @@ def test_a_replace_sends_the_whole_definition_of_the_field(solr, base):
 
 
 def live_schema(solr, **fields):
-    return solr.SolrSchema(fields=fields, field_types={"string"})
+    return solr.SolrSchema(fields=fields, field_types={"string", "long"})
 
 
 def test_a_missing_field_is_added(solr):
@@ -256,11 +256,74 @@ def test_a_missing_field_is_added(solr):
     assert commands == [("add-field", spec("a", multiValued=True))] and problems == []
 
 
-def test_a_field_that_differs_is_replaced(solr):
-    wanted = solr.SolrSchema(fields={"a": spec("a", multiValued=True)}, field_types={"string"})
-    commands, _ = solr.plan(wanted, live_schema(solr, a=spec("a")))
+def test_a_field_that_differs_only_in_a_stored_flag_is_replaced_at_once(solr):
+    wanted = solr.SolrSchema(fields={"a": spec("a", stored=True)}, field_types={"string"})
+    commands, problems = solr.plan(wanted, live_schema(solr, a={**spec("a"), "stored": False}))
 
-    assert commands == [("replace-field", spec("a", multiValued=True))]
+    assert commands == [("replace-field", spec("a", stored=True))] and problems == []
+
+
+def test_a_type_change_on_a_live_field_is_a_problem_without_the_flag(solr):
+    wanted = solr.SolrSchema(fields={"a": spec("a", type="long")}, field_types={"string", "long"})
+    commands, problems = solr.plan(wanted, live_schema(solr, a=spec("a")))
+
+    assert commands == []
+    assert len(problems) == 1 and "field a" in problems[0] and "type string -> long" in problems[0]
+    assert "full reindex" in problems[0] and "--allow-replace" in problems[0]
+
+
+def test_a_type_change_on_a_live_field_is_replaced_with_the_flag(solr):
+    wanted = solr.SolrSchema(fields={"a": spec("a", type="long")}, field_types={"string", "long"})
+    commands, problems = solr.plan(wanted, live_schema(solr, a=spec("a")), allow_replace=True)
+
+    assert commands == [("replace-field", spec("a", type="long"))] and problems == []
+
+
+@pytest.mark.parametrize("attribute, value", [("multiValued", True), ("indexed", False), ("docValues", True)])
+def test_a_change_of_the_index_structure_needs_the_flag(solr, attribute, value):
+    wanted = solr.SolrSchema(fields={"a": spec("a", **{attribute: value})}, field_types={"string"})
+
+    assert solr.plan(wanted, live_schema(solr, a=spec("a")))[0] == []
+    assert solr.plan(wanted, live_schema(solr, a=spec("a")), allow_replace=True)[0] == [
+        ("replace-field", spec("a", **{attribute: value}))
+    ]
+
+
+def test_describe_names_the_old_and_new_value_of_each_replaced_attribute(solr):
+    wanted = solr.SolrSchema(fields={"a": spec("a", type="long", stored=True)}, field_types={"string", "long"})
+    live = live_schema(solr, a=spec("a", stored=False))
+    commands, _ = solr.plan(wanted, live, allow_replace=True)
+
+    text = solr.describe(commands[0], live)
+    assert "type string -> long" in text and "stored false -> true" in text and "full reindex needed" in text
+
+
+def test_describe_of_a_stored_only_replace_does_not_ask_for_a_reindex(solr):
+    wanted = solr.SolrSchema(fields={"a": spec("a", stored=True)}, field_types={"string"})
+    live = live_schema(solr, a={**spec("a"), "stored": False})
+    commands, _ = solr.plan(wanted, live)
+
+    assert solr.describe(commands[0], live) == "replace-field a (stored false -> true)"
+
+
+def test_sync_without_the_flag_exits_non_zero_and_applies_nothing_for_the_type_change(solr, monkeypatch, tmp_path):
+    dataset = tmp_path / "dataset.yaml"
+    dataset.write_text("dataset_fields:\n- field_name: a\n  validators: ignore_missing int_validator\n", encoding="utf-8")
+    schema_xml = tmp_path / "schema.xml"
+    schema_xml.write_text('<schema name="t"><fieldType name="string" class="x"/><fieldType name="long" class="x"/>'
+                          '<field name="id" type="string" indexed="true" stored="true"/></schema>', encoding="utf-8")
+    live = live_schema(solr, a=spec("a"), id=spec("id"))
+    live.field_types = {"string", "long"}
+    applied = []
+    monkeypatch.setattr(solr, "wait_for_solr", lambda url, seconds: True)
+    monkeypatch.setattr(solr, "read_live_schema", lambda url: live)
+    monkeypatch.setattr(solr, "apply_commands", lambda url, commands: applied.extend(commands))
+
+    code = solr.main(["sync", "--dataset-schema", str(dataset), "--schema-xml", str(schema_xml), "--solr-url", "http://solr", "--wait", "0"])
+    assert code == 1 and applied == []
+
+    code = solr.main(["sync", "--dataset-schema", str(dataset), "--schema-xml", str(schema_xml), "--solr-url", "http://solr", "--wait", "0", "--allow-replace"])
+    assert code == 0 and [command for command, _ in applied] == ["replace-field"]
 
 
 def test_a_field_that_is_the_same_is_left_alone(solr):
@@ -274,7 +337,7 @@ def test_the_defaults_of_solr_count_when_an_attribute_is_absent(solr):
     wanted = solr.SolrSchema(fields={"a": spec("a")}, field_types={"string"})
 
     assert solr.plan(wanted, live_schema(solr, a={**spec("a"), "multiValued": False, "stored": True}))[0] == []
-    assert solr.plan(wanted, live_schema(solr, a={**spec("a"), "multiValued": True}))[0] != []
+    assert solr.plan(wanted, live_schema(solr, a={**spec("a"), "multiValued": True}))[1] != []
 
 
 def test_a_field_that_only_the_core_has_is_never_removed(solr):
@@ -290,7 +353,7 @@ def test_dynamic_fields_and_copy_fields_are_synced_too(solr):
         field_types={"string"},
     )
     live = solr.SolrSchema(dynamic_fields={"vocab_*": spec("vocab_*")}, copy_fields=[("name", "text")], field_types={"string"})
-    commands, _ = solr.plan(wanted, live)
+    commands, _ = solr.plan(wanted, live, allow_replace=True)
 
     assert commands == [
         ("replace-dynamic-field", spec("vocab_*", multiValued=True)),

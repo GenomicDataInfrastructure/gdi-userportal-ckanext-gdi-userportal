@@ -265,6 +265,13 @@ multiValued field"). `solr_schema.py` closes that:
 python3 -m ckanext.gdi_userportal.profile_packs.solr_schema sync --dataset-schema /srv/app/generated/dataset.yaml [--dry-run]
 ```
 
+A change of `type`, `multiValued`, `indexed` or `docValues` on a field the core already has changes how
+its values are indexed. Lucene rejects updates to such a field until the core is reindexed, so `sync`
+does not apply it by default: it prints the old and new value, names the field as a problem and exits 1,
+and the other changes are still applied. `--allow-replace` applies it and prints that a full reindex
+(`ckan search-index rebuild`) is needed. Other changes (`stored`, a default, `omitNorms`) are replaced at
+once. Every replace sends the whole definition of the field from `schema.xml`, so nothing is reset.
+
 Documents indexed before a change keep their old index: reindex (`ckan search-index rebuild`) after the
 sync reports changes. A field type that the core lacks is reported, not added: recreate the core.
 Fields the plugin builds itself while indexing stay hand-declared in `schema.xml`, and the check above keeps them in line with the plugin.
