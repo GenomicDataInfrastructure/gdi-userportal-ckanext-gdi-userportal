@@ -188,6 +188,14 @@ main profile when the source names none, every enabled profile when no source cr
 (`adms:sample`) and an analytics distribution (`healthdcatap:analytics`) are stored as resources and are
 distributions: they are checked like any other and labelled by `resource_kind`.
 
+The report (`gdi_metadata_profile_conformance_report`, sysadmins only) scans the whole search in pages of
+500 without facets, so it is a heavy call. The action lists at most `max_items` items per profile and
+class (default 1000); a section that lost some is marked `truncated`, and so is the report, while the
+counts stay the totals. `profiles conformance` lists every item and calls the same code without the cap.
+A record that no selected profile applies to is counted under `skipped`, not as checked. When a
+conformance cannot be computed (a broken pack or configuration, a failing lookup) the page shows
+"Conformance unavailable" and the failure is logged at ERROR once per message; it is not hidden.
+
 The file of `healthdcat_r8` is **generated** from R8's cardinality rules, never edited by hand:
 
 ```

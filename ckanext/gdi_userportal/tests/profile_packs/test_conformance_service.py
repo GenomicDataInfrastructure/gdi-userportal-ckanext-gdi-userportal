@@ -667,6 +667,34 @@ def test_the_header_says_what_was_skipped_only_when_something_was():
     assert everything[0] == "Checked 2 dataset(s), 0 series and 2 distribution(s)"
 
 
+def test_the_report_caps_the_listed_items_per_profile_and_class_and_keeps_the_totals():
+    search = FakeSearch([dataset("a", access_rights=None), dataset("b", access_rights=None), dataset("c", access_rights=None)])
+
+    result = service.conformance_report(search, BOTH, None, None, max_items=2)
+
+    section = result["profiles"]["healthdcat_r8"]["datasets"]
+    assert (section["checked"], section["non_conformant"], len(section["items"]), section["truncated"]) == (3, 3, 2, True)
+    assert (result["truncated"], result["max_items"]) == (True, 2)
+    assert "truncated" not in result["profiles"]["gdi_current"]["datasets"]
+
+
+def test_without_a_cap_the_report_lists_everything_and_is_not_marked():
+    search = FakeSearch([dataset("a", access_rights=None), dataset("b", access_rights=None)])
+
+    result = service.conformance_report(search, BOTH, None, None)
+
+    assert len(result["profiles"]["healthdcat_r8"]["datasets"]["items"]) == 2
+    assert "truncated" not in result and "truncated" not in result["profiles"]["healthdcat_r8"]["datasets"]
+
+
+def test_the_report_asks_the_search_for_no_facets():
+    search = FakeSearch([dataset("a")], [series("s")])
+
+    report(search)
+
+    assert search.queries and all(query["facet"] == "false" for query in search.queries)
+
+
 def test_an_empty_catalogue_conforms_everywhere():
     lines = service.format_report(report(FakeSearch()))
 

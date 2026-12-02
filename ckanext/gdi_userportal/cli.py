@@ -340,12 +340,14 @@ def conformance(profile, as_json):
     """
     from ckan.plugins import toolkit
     from ckanext.gdi_userportal import conformance_service
+    from ckanext.gdi_userportal.logic.action.get import conformance_report_for
 
     try:
         site_user = toolkit.get_action("get_site_user")({"ignore_auth": True}, {})
-        report = toolkit.get_action("gdi_metadata_profile_conformance_report")(
-            {"user": site_user["name"]}, {"profile": profile} if profile else {}
-        )
+        context = {"user": site_user["name"]}
+        toolkit.check_access("gdi_metadata_profile_conformance_report", context, {})
+        # the whole catalogue, not the capped list the action returns
+        report = conformance_report_for(context, profile, max_items=None)
     except toolkit.ValidationError as error:
         raise click.ClickException("; ".join(f"{key}: {message}" for key, message in error.error_summary.items()))
 

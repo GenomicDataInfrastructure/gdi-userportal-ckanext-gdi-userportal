@@ -45,6 +45,9 @@ def _report_failure(message: str, error: Exception) -> None:
 # Records read from the search per request of the report: below ckan.search.rows_max (1000).
 REPORT_PAGE_SIZE = 500
 
+# The items the report action lists per profile and class by default; the CLI lists them all.
+REPORT_MAX_ITEMS = 1000
+
 DATASET = "dataset"
 SERIES = "dataset_series"
 SOURCE_ID_FIELD = "harvest_source_id"
@@ -345,6 +348,8 @@ def _pages(package_search, record_type):
                 "rows": REPORT_PAGE_SIZE,
                 "start": start,
                 "include_private": True,
+                # the report uses no facets: without this every page also counts them
+                "facet": "false",
             }
         )
         results = page.get("results") or []
@@ -426,16 +431,18 @@ def _check_record(record, record_type, names, rules, sections, seen) -> None:
         seen["distributions"] += _check_dataset(record, names, rules, sections)
 
 
-def conformance_report(package_search, config, profiles=None, source_profiles=None) -> dict:
+def conformance_report(package_search, config, profiles=None, source_profiles=None, max_items=None) -> dict:
     """The datasets, dataset series and distributions that do not conform, per profile.
 
     ``package_search`` is called with a data dict and must answer like the ``package_search`` action: the search
     decides which records are visible, so datasets of a hidden profile are left out. Each record is checked
     against the profile it comes from only (see ``applicable_profiles``); ``source_profiles`` maps a list of
     harvest source ids to ``{source id: metadata_profile or None}``, and without it every enabled profile
-    applies. ``profiles`` limits the report to those profiles. Only what does not conform is listed. The counts
-    cover the records checked against at least one of the selected profiles; a record that none of them applies
-    to is counted in ``skipped`` instead::
+    applies. ``profiles`` limits the report to those profiles. Only what does not conform is listed, at most
+    ``max_items`` items per profile and class when it is given: a capped section is marked ``"truncated": true``,
+    the report then carries ``"truncated": true`` and ``"max_items"``, and the counts still give the totals. The
+    counts cover the records checked against at least one of the selected profiles; a record that none of them
+    applies to is counted in ``skipped`` instead::
 
         {"enabled_profiles": [...], "checked": datasets, "checked_series": n, "checked_distributions": n,
          "skipped": {"datasets": n, "series": n},
@@ -463,7 +470,7 @@ def conformance_report(package_search, config, profiles=None, source_profiles=No
                     _check_record(record, record_type, names, rules, sections, seen)
                 else:
                     skipped["series" if record_type == SERIES else "datasets"] += 1
-    return {
+    result = {
         "enabled_profiles": enabled,
         "checked": seen["datasets"],
         "checked_series": seen["series"],
@@ -471,6 +478,21 @@ def conformance_report(package_search, config, profiles=None, source_profiles=No
         "skipped": skipped,
         "profiles": sections,
     }
+    if max_items is not None and _cap_items(sections, max_items):
+        result.update(truncated=True, max_items=max_items)
+    return result
+
+
+def _cap_items(sections, max_items) -> bool:
+    """Keep the first ``max_items`` items of each section and mark the sections that lost some; True if any did."""
+    truncated = False
+    for profile_sections in sections.values():
+        for section in profile_sections.values():
+            if len(section["items"]) > max_items:
+                del section["items"][max_items:]
+                section["truncated"] = True
+                truncated = True
+    return truncated
 
 
 _SECTION_LABELS = (("datasets", "dataset(s)"), ("series", "series"), ("distributions", "distribution(s)"))
