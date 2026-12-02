@@ -60,12 +60,17 @@ def _decode(value: Any) -> Any:
     return value
 
 
+def _is_empty(value: Any) -> bool:
+    """Whether a value holds nothing: None, an empty text, an empty list or object. 0 and False are values."""
+    return value is None or (isinstance(value, (str, list, tuple, Mapping)) and len(value) == 0)
+
+
 def values_of(value: Any) -> List[Any]:
     """The values of a subfield: one, a list, or a JSON text holding a list. Empty values are left out."""
     value = _decode(value)
     if isinstance(value, (list, tuple)):
-        return [item for item in value if item]
-    return [value] if value else []
+        return [item for item in value if not _is_empty(item)]
+    return [] if _is_empty(value) else [value]
 
 
 def _strings(node: Any) -> List[str]:
@@ -86,7 +91,7 @@ def _leaf(node: Any) -> List[Any]:
         return [value for item in node for value in _leaf(item)]
     if isinstance(node, Mapping):
         return _strings(node.get("name"))
-    return [node] if node else []
+    return [] if _is_empty(node) else [node]
 
 
 def _collect(node: Any, path: Tuple[str, ...]) -> List[Any]:
@@ -186,7 +191,7 @@ def keep_one_value(document: dict, field: Mapping) -> dict:
     value = _decode(document.get(name))
     if not isinstance(value, (list, tuple)):
         return document
-    values = [str(item) for item in value if item]
+    values = [str(item) for item in value if not _is_empty(item)]
     if options.get("all_values") and values:
         document[options["all_values"]] = list(dict.fromkeys(values))
     if values:
