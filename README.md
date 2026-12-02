@@ -23,8 +23,9 @@ The profiles, the schema and the Solr fields are described in
 
 ## Requirements
 
-Developed and tested against CKAN 2.11 with the extensions listed in
-`requirements.txt`: ckanext-scheming, ckanext-fluent, ckanext-harvest, ckanext-dataset-series and ckanext-dcat.
+Developed and tested against CKAN 2.11 with ckanext-scheming, ckanext-fluent, ckanext-harvest,
+ckanext-dataset-series and ckanext-dcat installed; the image of `gdi-userportal-ckan-docker` installs them.
+`requirements.txt` lists only the Python packages this extension imports itself.
 
 ## Installation
 

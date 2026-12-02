@@ -4,7 +4,7 @@
 
 """
 Acceptance test for the single-profile case: with only ``gdi_current`` enabled, the generated dataset schema
-matches ``scheming/schemas/dataset_multilingual.yaml``, the static baseline that stays unchanged in the tree.
+matches ``scheming/schemas/dataset_multilingual.yaml``, the static baseline kept in the tree.
 
 This test fails when the baseline and the ``gdi_current`` pack drift apart, except for the changes listed in
 ``DELIBERATE_CHANGES``.

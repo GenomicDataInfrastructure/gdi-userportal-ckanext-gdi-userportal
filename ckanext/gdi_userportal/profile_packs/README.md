@@ -496,7 +496,8 @@ text. Without a rule, a dataset would be stored with `{"en": "", "nl": ""}`, `[]
 
 `ckan gdi-userportal clean-blank-values` does the same for what is already stored. It is a dry run that lists what would be
 removed or rewritten. With `--apply` (asks for confirmation unless `--yes`) it removes the values and reindexes the
-datasets. It looks at `package_extra` and the extras of the resources, never at deleted datasets. Take a database backup
+datasets. It looks at the active rows of `package_extra` and the extras of the active resources, of every dataset (a deleted
+dataset included; its reindex only removes it from the index). Take a database backup
 first.
 
 ## Running it
