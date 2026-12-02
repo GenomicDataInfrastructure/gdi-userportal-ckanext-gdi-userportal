@@ -433,9 +433,12 @@ def conformance_report(package_search, config, profiles=None, source_profiles=No
     decides which records are visible, so datasets of a hidden profile are left out. Each record is checked
     against the profile it comes from only (see ``applicable_profiles``); ``source_profiles`` maps a list of
     harvest source ids to ``{source id: metadata_profile or None}``, and without it every enabled profile
-    applies. ``profiles`` limits the report to those profiles. Only what does not conform is listed::
+    applies. ``profiles`` limits the report to those profiles. Only what does not conform is listed. The counts
+    cover the records checked against at least one of the selected profiles; a record that none of them applies
+    to is counted in ``skipped`` instead::
 
         {"enabled_profiles": [...], "checked": datasets, "checked_series": n, "checked_distributions": n,
+         "skipped": {"datasets": n, "series": n},
          "profiles": {name: {"datasets": {"checked": n, "non_conformant": n, "items": [...]},
                              "series": {...}, "distributions": {...}}}}
 
@@ -449,18 +452,23 @@ def conformance_report(package_search, config, profiles=None, source_profiles=No
     rules = _rules(selected)
     sections = {name: {"datasets": _section(), "series": _section(), "distributions": _section()} for name in selected}
     seen = {"datasets": 0, "series": 0, "distributions": 0}
+    skipped = {"datasets": 0, "series": 0}
     for record_type in (DATASET, SERIES):
         for page in _pages(package_search, record_type):
             source_ids = {source_id_of(record) for record in page} - {None}
             sources = source_profiles(source_ids) if source_profiles and source_ids else {}
             for record in page:
                 names = [n for n in applicable_profiles(record, enabled, main, sources)[0] if n in selected]
-                _check_record(record, record_type, names, rules, sections, seen)
+                if names:
+                    _check_record(record, record_type, names, rules, sections, seen)
+                else:
+                    skipped["series" if record_type == SERIES else "datasets"] += 1
     return {
         "enabled_profiles": enabled,
         "checked": seen["datasets"],
         "checked_series": seen["series"],
         "checked_distributions": seen["distributions"],
+        "skipped": skipped,
         "profiles": sections,
     }
 
@@ -470,10 +478,17 @@ _SECTION_LABELS = (("datasets", "dataset(s)"), ("series", "series"), ("distribut
 
 def format_report(report) -> list:
     """The lines the ``profiles conformance`` command prints for a ``conformance_report``."""
-    lines = [
+    header = (
         f"Checked {report['checked']} dataset(s), {report['checked_series']} series "
         f"and {report['checked_distributions']} distribution(s)"
-    ]
+    )
+    skipped = report.get("skipped") or {}
+    if skipped.get("datasets") or skipped.get("series"):
+        header += (
+            f"; skipped {skipped.get('datasets', 0)} dataset(s) and {skipped.get('series', 0)} series "
+            "that none of the selected profiles applies to"
+        )
+    lines = [header]
     for name, sections in report["profiles"].items():
         failing = [(key, label) for key, label in _SECTION_LABELS if sections[key]["non_conformant"]]
         if not failing:

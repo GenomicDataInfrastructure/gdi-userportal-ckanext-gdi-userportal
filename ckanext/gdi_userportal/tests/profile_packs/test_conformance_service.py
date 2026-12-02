@@ -647,6 +647,26 @@ def test_the_report_is_printed_per_profile_and_class():
     assert "gdi_current: all conform (3 dataset(s), 1 series, 3 distribution(s))" in lines
 
 
+def test_a_record_no_selected_profile_applies_to_is_skipped_and_not_counted_as_checked():
+    search = FakeSearch([dataset("a"), dataset("g", source=GDI_SOURCE)], [series("s", source=GDI_SOURCE)])
+
+    result = report(search, ["healthdcat_r8"], Lookup())
+
+    assert (result["checked"], result["checked_series"]) == (1, 0)
+    assert result["skipped"] == {"datasets": 1, "series": 1}
+    assert result["profiles"]["healthdcat_r8"]["datasets"]["checked"] == 1
+
+
+def test_the_header_says_what_was_skipped_only_when_something_was():
+    search = FakeSearch([dataset("a"), dataset("g", source=GDI_SOURCE)])
+
+    limited = service.format_report(report(search, ["healthdcat_r8"], Lookup()))
+    everything = service.format_report(report(search, None, Lookup()))
+
+    assert limited[0] == "Checked 1 dataset(s), 0 series and 1 distribution(s); skipped 1 dataset(s) and 0 series that none of the selected profiles applies to"
+    assert everything[0] == "Checked 2 dataset(s), 0 series and 2 distribution(s)"
+
+
 def test_an_empty_catalogue_conforms_everywhere():
     lines = service.format_report(report(FakeSearch()))
 
