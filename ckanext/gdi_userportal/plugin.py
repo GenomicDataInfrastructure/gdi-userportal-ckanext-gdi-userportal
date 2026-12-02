@@ -394,7 +394,8 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
             return {}
 
     def _dataset_fields(self, data_dict):
-        """The fields of the schema of this dataset type; none when the schema cannot be read."""
+        """The fields of the schema of this dataset type. A schema that cannot be read raises: a document indexed
+        without it would be stored with raw values that search does not find."""
         return schema_access.dataset_fields(data_dict.get("type"))
 
     def before_dataset_index(self, data_dict):

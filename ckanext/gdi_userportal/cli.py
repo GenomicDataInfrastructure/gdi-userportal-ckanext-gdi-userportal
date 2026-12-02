@@ -378,7 +378,10 @@ def clean_blank_values(apply, yes):
         return dataset, resource
 
     session = model.Session
-    changes = blank_values_cleanup.find_changes(session, field_names)
+    try:
+        changes = blank_values_cleanup.find_changes(session, field_names)
+    except schema_access.DatasetSchemaUnavailable as error:
+        raise click.ClickException(f"{error}; nothing was changed") from error
     for line in blank_values_cleanup.format_report(changes, deleting=apply):
         click.echo(line)
 
