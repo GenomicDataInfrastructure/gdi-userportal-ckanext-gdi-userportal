@@ -9,6 +9,9 @@ The drift tests fail when a dataset field of an enabled profile would be indexed
 field that rejects its values, so a pack change cannot ship a schema.xml that is out of date.
 """
 
+import io
+from types import SimpleNamespace
+
 import pytest
 from conftest import PACKAGE_DIR, PACKS_DIR, load_module
 
@@ -400,3 +403,123 @@ def test_a_schema_api_error_is_raised(solr, monkeypatch):
 
     with pytest.raises(solr.SolrSchemaError, match="nope"):
         solr.apply_commands("http://solr", [("add-field", spec("a"))])
+
+
+# -- a failing Solr: the wait window and the Schema API ------------------------------------------------
+
+OK = b'{"responseHeader": {"status": 0}}'
+
+
+def http_error(solr, code, body=b""):
+    return solr.urllib.error.HTTPError("http://solr/ckan/schema", code, "reason %d" % code, {}, io.BytesIO(body))
+
+
+def scripted(solr, monkeypatch, answers):
+    """A urlopen that answers each request in turn: bytes are a body, an exception is raised. Returns the requests."""
+    sent = []
+
+    def opener(request, timeout=None):
+        sent.append(request)
+        answer = answers[len(sent) - 1]
+        if isinstance(answer, BaseException):
+            raise answer
+        return Response(answer)
+
+    monkeypatch.setattr(solr.urllib.request, "urlopen", opener)
+    return sent
+
+
+def fake_clock(solr, monkeypatch, instants):
+    """The clock of wait_for_solr: monotonic reads the given instants, sleep records the pauses."""
+    slept = []
+    values = iter(instants)
+    monkeypatch.setattr(solr, "time", SimpleNamespace(monotonic=lambda: next(values), sleep=slept.append))
+    return slept
+
+
+THREE = [("add-field", spec("a")), ("add-field", spec("b")), ("add-field", spec("c"))]
+
+
+def test_a_400_on_the_second_of_three_commands_stops_and_says_one_applied(solr, monkeypatch):
+    sent = scripted(solr, monkeypatch, [OK, http_error(solr, 400, b"bad field"), OK])
+
+    with pytest.raises(solr.SolrSchemaError, match="applied 1 of 3 commands") as caught:
+        solr.apply_commands("http://solr/ckan", THREE)
+
+    assert len(sent) == 2
+    assert "failed on" in str(caught.value) and "add-field" in str(caught.value) and "bad field" in str(caught.value)
+    assert isinstance(caught.value.__cause__.__cause__, solr.urllib.error.HTTPError)
+
+
+def test_a_connection_error_mid_sync_is_a_sync_error_that_chains_the_cause(solr, monkeypatch):
+    refused = solr.urllib.error.URLError("connection refused")
+    scripted(solr, monkeypatch, [OK, refused])
+
+    with pytest.raises(solr.SolrSchemaError, match="applied 1 of 3 commands") as caught:
+        solr.apply_commands("http://solr/ckan", THREE)
+
+    assert "connection refused" in str(caught.value)
+    assert caught.value.__cause__.__cause__ is refused
+
+
+def test_a_non_json_200_is_a_sync_error_not_a_traceback(solr, monkeypatch):
+    scripted(solr, monkeypatch, [b"<html>proxy page</html>"])
+
+    with pytest.raises(solr.SolrSchemaError, match="not JSON") as caught:
+        solr.apply_commands("http://solr/ckan", THREE[:1])
+
+    assert "applied 0 of 1 commands" in str(caught.value)
+
+
+def test_main_exits_1_and_says_how_many_commands_were_applied(solr, monkeypatch, tmp_path, capsys):
+    dataset = tmp_path / "dataset.yaml"
+    dataset.write_text("dataset_fields:\n- field_name: a\n- field_name: b\n- field_name: c\n", encoding="utf-8")
+    schema_xml = tmp_path / "schema.xml"
+    schema_xml.write_text('<schema name="t"><fieldType name="string" class="x"/>'
+                          '<field name="id" type="string" indexed="true" stored="true"/></schema>', encoding="utf-8")
+    monkeypatch.setattr(solr, "wait_for_solr", lambda url, seconds: None)
+    monkeypatch.setattr(solr, "read_live_schema", lambda url: live_schema(solr, id=spec("id")))
+    scripted(solr, monkeypatch, [OK, http_error(solr, 400, b"nope"), OK])
+
+    code = solr.main(["sync", "--dataset-schema", str(dataset), "--schema-xml", str(schema_xml),
+                      "--solr-url", "http://solr/ckan", "--wait", "0"])
+
+    assert code == 1
+    assert "applied 1 of 3 commands" in capsys.readouterr().err
+
+
+def test_wait_for_solr_fails_fast_on_a_404_and_names_the_status(solr, monkeypatch):
+    sent = scripted(solr, monkeypatch, [http_error(solr, 404)])
+    slept = fake_clock(solr, monkeypatch, [0])
+
+    with pytest.raises(solr.SolrSchemaError, match="404"):
+        solr.wait_for_solr("http://solr/wrong", 60)
+
+    assert len(sent) == 1 and slept == []
+
+
+@pytest.mark.parametrize("code", [401, 403])
+def test_wait_for_solr_does_not_retry_a_refused_request(solr, monkeypatch, code):
+    sent = scripted(solr, monkeypatch, [http_error(solr, code)] * 3)
+    fake_clock(solr, monkeypatch, [0])
+
+    with pytest.raises(solr.SolrSchemaError, match=str(code)):
+        solr.wait_for_solr("http://solr/ckan", 60)
+
+    assert len(sent) == 1
+
+
+def test_wait_for_solr_retries_a_5xx_and_connection_errors_until_the_core_answers(solr, monkeypatch):
+    sent = scripted(solr, monkeypatch, [http_error(solr, 500), solr.urllib.error.URLError("refused"), OK])
+    slept = fake_clock(solr, monkeypatch, [0, 1, 2])
+
+    assert solr.wait_for_solr("http://solr/ckan", 60) is None
+    assert len(sent) == 3 and len(slept) == 2
+
+
+def test_wait_for_solr_reports_the_last_error_when_the_window_closes(solr, monkeypatch):
+    scripted(solr, monkeypatch, [http_error(solr, 500)])
+    fake_clock(solr, monkeypatch, [0, 0])
+
+    with pytest.raises(solr.SolrSchemaError, match="does not answer.*500"):
+        solr.wait_for_solr("http://solr/ckan", 0)

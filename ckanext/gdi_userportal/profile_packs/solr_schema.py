@@ -320,31 +320,82 @@ def read_live_schema(solr_url: str) -> SolrSchema:
     return live
 
 
+def _text(raw: bytes) -> str:
+    return raw[:300].decode("utf-8", "replace")
+
+
+def _reason(error: BaseException) -> str:
+    if isinstance(error, urllib.error.HTTPError):
+        return "HTTP %s %s" % (error.code, error.reason)
+    if isinstance(error, urllib.error.URLError):
+        return str(error.reason)
+    return str(error)
+
+
+def _post(url: str, command: str, spec: dict) -> None:
+    """Send one Schema API command. Every failure is a SolrSchemaError that chains the original error."""
+    request = urllib.request.Request(
+        url, data=json.dumps({command: spec}).encode("utf-8"), headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as error:
+        raise SolrSchemaError("HTTP %s %s: %s" % (error.code, error.reason, _text(error.read()))) from error
+    except OSError as error:
+        raise SolrSchemaError("no answer: %s" % _reason(error)) from error
+    try:
+        body = json.loads(raw)
+    except ValueError as error:
+        raise SolrSchemaError("the answer is not JSON: %s" % _text(raw)) from error
+    if not isinstance(body, dict):
+        raise SolrSchemaError("the answer is not a JSON object: %s" % _text(raw))
+    if body.get("errors"):
+        raise SolrSchemaError("Solr reports errors: %s" % body["errors"])
+
+
 def apply_commands(solr_url: str, commands: Iterable[Command]) -> None:
+    """
+    Send the commands in order and stop at the first failure.
+
+    The error says how many commands were applied before it, and which one failed; the ones
+    before it stay applied, so a rerun of sync plans only the rest.
+    """
     url = solr_url.rstrip("/") + "/schema"
-    for command, spec in commands:
-        request = urllib.request.Request(
-            url, data=json.dumps({command: spec}).encode("utf-8"), headers={"Content-Type": "application/json"}
-        )
+    commands = list(commands)
+    for index, (command, spec) in enumerate(commands):
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                body = json.load(response)
-        except urllib.error.HTTPError as error:
-            raise SolrSchemaError("%s %s: HTTP %s %s" % (command, spec, error.code, error.read()[:300]))
-        if body.get("errors"):
-            raise SolrSchemaError("%s %s: %s" % (command, spec, body["errors"]))
+            _post(url, command, spec)
+        except SolrSchemaError as error:
+            raise SolrSchemaError(
+                "applied %d of %d commands; failed on %s: %s"
+                % (index, len(commands), json.dumps({command: spec}), error)
+            ) from error
 
 
-def wait_for_solr(solr_url: str, seconds: int) -> bool:
+def wait_for_solr(solr_url: str, seconds: int) -> None:
+    """
+    Return once Solr answers the fieldtypes request; raise SolrSchemaError with the last error otherwise.
+
+    Connection errors and 5xx answers are retried until the window closes. A 4xx answer is not: a wrong
+    core name or a refused login does not change while waiting, so it fails at once.
+    """
     deadline = time.monotonic() + seconds
     while True:
         try:
             _get(solr_url.rstrip("/") + "/schema/fieldtypes")
-            return True
-        except (urllib.error.URLError, OSError, ValueError):
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(3)
+            return
+        except urllib.error.HTTPError as error:
+            if 400 <= error.code < 500:
+                raise SolrSchemaError(
+                    "Solr answers %s with %s; check the URL and the core name" % (solr_url, _reason(error))
+                ) from error
+            last = error
+        except (OSError, ValueError) as error:
+            last = error
+        if time.monotonic() >= deadline:
+            raise SolrSchemaError("Solr does not answer at %s: %s" % (solr_url, _reason(last))) from last
+        time.sleep(3)
 
 
 def _live_spec(command: Command, live: Optional[SolrSchema]) -> dict:
@@ -409,11 +460,17 @@ def main(argv=None) -> int:
     if not args.solr_url:
         print("solr-schema: no Solr URL (%s or --solr-url)" % ENV_SOLR_URL, file=sys.stderr)
         return 1
-    if not wait_for_solr(args.solr_url, args.wait):
-        print("solr-schema: Solr does not answer at %s" % args.solr_url, file=sys.stderr)
+    try:
+        wait_for_solr(args.solr_url, args.wait)
+    except SolrSchemaError as error:
+        print("solr-schema: " + str(error), file=sys.stderr)
+        return 1
+    try:
+        live = read_live_schema(args.solr_url)
+    except (OSError, ValueError) as error:
+        print("solr-schema: cannot read the schema of the core: %s" % _reason(error), file=sys.stderr)
         return 1
 
-    live = read_live_schema(args.solr_url)
     commands, problems = plan(wanted_schema(base, dataset_fields), live, allow_replace=args.allow_replace)
     for problem in problems:
         print("solr-schema: " + problem, file=sys.stderr)
@@ -424,7 +481,11 @@ def main(argv=None) -> int:
     elif args.dry_run:
         print("solr-schema: dry run, nothing applied")
     else:
-        apply_commands(args.solr_url, commands)
+        try:
+            apply_commands(args.solr_url, commands)
+        except SolrSchemaError as error:
+            print("solr-schema: " + str(error), file=sys.stderr)
+            return 1
         print(
             "solr-schema: applied %d change(s); datasets indexed before this change keep their old "
             "index until they are reindexed: run 'ckan search-index rebuild'" % len(commands)
