@@ -3,11 +3,16 @@ SPDX-FileCopyrightText: 2026 Stichting Health-RI
 
 SPDX-License-Identifier: Apache-2.0
 -#}
-{#- A list of URLs, each a link. -#}
+{#- A list of URLs, each a link when it is an http(s) URL. Any other value (javascript:, data:, a bare text) is
+    shown as text: harvested values must not become clickable links with another scheme. -#}
 {%- set values = data[field.field_name] -%}
 {%- if values is string -%}{%- set values = [values] -%}{%- endif -%}
 <ul class="list-unstyled">
 {%- for element in values if element %}
+  {%- if element is string and element.strip().lower().startswith(('http://', 'https://')) %}
   <li>{{ h.link_to(element, element, rel='noopener noreferrer', target='_blank') }}</li>
+  {%- else %}
+  <li>{{ element }}</li>
+  {%- endif %}
 {%- endfor %}
 </ul>

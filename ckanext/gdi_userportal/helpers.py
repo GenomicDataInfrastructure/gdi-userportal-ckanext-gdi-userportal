@@ -101,8 +101,8 @@ def scheming_missing_required_fields(
     """Return a list of missing required fields grouped per form page.
 
     This helper acts as the base implementation expected by
-    ``ckanext-fluent``.  It mirrors the behaviour from the forked
-    ckanext-scheming version previously used in this project and makes sure
+    ``ckanext-fluent``.  It mirrors the behaviour of the forked
+    ckanext-scheming version and makes sure
     chained helpers can extend the result again.
     """
     data_dict = _ensure_data_dict(data, package_id)
@@ -168,6 +168,41 @@ def _source_profiles(source_ids) -> dict[str, str | None]:
     return {source_id: cache[source_id][1] for source_id in ids if cache[source_id][0]}
 
 
+_CONFORMANCE_VISIBLE_CACHE = "_gdi_conformance_visible"
+
+
+def can_see_conformance() -> bool:
+    """Whether the current user is shown the metadata profile conformance of datasets and distributions.
+
+    Sysadmins and users who can create datasets in an organization (editors and admins). Conformance is a data
+    quality signal for the people who can fix a record: a visitor reading the catalogue gets nothing about it.
+    The answer is kept for the request, because a list page asks once per dataset. Any failure counts as no.
+    """
+    from flask import g, has_app_context
+
+    if has_app_context() and _CONFORMANCE_VISIBLE_CACHE in g:
+        return g._gdi_conformance_visible
+    visible = _is_editor_or_sysadmin()
+    if has_app_context():
+        g._gdi_conformance_visible = visible
+    return visible
+
+
+def _is_editor_or_sysadmin() -> bool:
+    user = tk.current_user
+    if user is None or getattr(user, "is_anonymous", True):
+        return False
+    if getattr(user, "sysadmin", False):
+        return True
+    try:
+        organizations = tk.get_action("organization_list_for_user")(
+            {"user": user.name}, {"permission": "create_dataset"}
+        )
+    except Exception:  # a badge must not break a page; no organization lookup, no badge
+        return False
+    return bool(organizations)
+
+
 def profile_conformance(record: dict[str, Any] | None) -> dict[str, Any] | None:
     """The conformance of a dataset or dataset series to the metadata profiles it comes from.
 
@@ -198,6 +233,7 @@ def empty_property_scope(record: dict[str, Any] | None, section: str) -> frozens
 def get_helpers() -> dict[str, Any]:
     return {
         "gdi_empty_property_scope": empty_property_scope,
+        "gdi_can_see_conformance": can_see_conformance,
         "gdi_profile_conformance": profile_conformance,
         "gdi_resource_conformance": resource_conformance,
         "scheming_missing_required_fields": scheming_missing_required_fields,

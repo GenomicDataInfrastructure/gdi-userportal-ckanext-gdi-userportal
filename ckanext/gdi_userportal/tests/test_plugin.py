@@ -541,7 +541,7 @@ def test_a_failed_translation_lookup_is_tried_once_more_and_its_labels_are_index
 
     assert show.call_count == 2
     assert "A label" in result["text"]
-    assert "vocab_labels_missing" not in result
+    assert "labels_missing" not in result
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
@@ -555,7 +555,7 @@ def test_a_dataset_whose_labels_cannot_be_read_is_indexed_marked_and_logged_with
 
     assert show.call_count == 2
     assert result["text"] == ["http://x.org/a"]
-    assert result["vocab_labels_missing"] == ["true"]
+    assert result["labels_missing"] == ["true"]
     errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
     assert len(errors) == 1 and "pkg-42" in errors[0]
 

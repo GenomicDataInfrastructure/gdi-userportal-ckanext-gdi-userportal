@@ -3,23 +3,28 @@ SPDX-FileCopyrightText: 2026 Stichting Health-RI
 
 SPDX-License-Identifier: Apache-2.0
 -#}
-{#- Core's distribution list item, plus a label on every distribution (distribution, sample or analytics) and an
-    amber badge for each metadata profile of the dataset the distribution does not conform to. -#}
+{#- Core's distribution list item, plus a label on a sample or analytics distribution (a plain distribution gets none)
+    and, for sysadmins and editors only (h.gdi_can_see_conformance), an amber badge for each metadata profile of the
+    dataset the distribution does not conform to. -#}
 {% ckan_extends %}
 
 {% block resource_item_title %}
   {{ super() }}
   {%- set indicator = h.gdi_resource_conformance(pkg, res) -%}
-  {%- if indicator and indicator.error %}
-    <span class="badge bg-light text-dark ms-1"><i class="fa fa-question-circle" aria-hidden="true"></i> {{ _('Conformance unavailable') }}</span>
-  {%- elif indicator %}
-    {%- set kind_labels = {'distribution': _('Distribution'), 'sample': _('Sample'), 'analytics': _('Analytics')} %}
+  {%- set kind_labels = {'sample': _('Sample'), 'analytics': _('Analytics')} -%}
+  {%- if indicator and not indicator.error and indicator.kind in kind_labels %}
     <span class="badge bg-secondary ms-1">{{ kind_labels[indicator.kind] }}</span>
-    {%- for profile in indicator.failing %}
-      <span class="badge bg-warning text-dark ms-1" title="{{ _('Does not conform to') }} {{ profile.name }}: {{ _('missing') }} {{ profile.missing | join(', ') }}">
-        <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
-        {{ _('Not conformant') }}: {{ profile.name }} ({{ profile.missing | length }} {{ _('missing') }})
-      </span>
-    {%- endfor %}
+  {%- endif %}
+  {%- if indicator and h.gdi_can_see_conformance() %}
+    {%- if indicator.error %}
+      <span class="badge bg-light text-dark ms-1"><i class="fa fa-question-circle" aria-hidden="true"></i> {{ _('Conformance unavailable') }}</span>
+    {%- else %}
+      {%- for profile in indicator.failing %}
+        <span class="badge bg-warning text-dark ms-1" title="{{ _('Does not conform to') }} {{ profile.name }}: {{ _('missing') }} {{ profile.missing | join(', ') }}">
+          <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
+          {{ _('Not conformant: %(profile)s (%(count)s missing)') % {'profile': profile.name, 'count': profile.missing | length} }}
+        </span>
+      {%- endfor %}
+    {%- endif %}
   {%- endif %}
 {% endblock %}

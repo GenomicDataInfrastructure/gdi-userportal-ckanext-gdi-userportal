@@ -104,3 +104,41 @@ def test_empty_properties_are_shown_only_when_the_option_is_on(helpers, setting,
         assert helpers.get_helpers()["gdi_show_empty_properties"]() is expected
     finally:
         config.clear()
+
+
+def _user(**attrs):
+    return types.SimpleNamespace(is_anonymous=False, sysadmin=False, name="alice", **attrs)
+
+
+@pytest.mark.parametrize(
+    "user, organizations, expected",
+    [
+        (None, [], False),
+        (types.SimpleNamespace(is_anonymous=True, sysadmin=False, name="anon"), [{"name": "o"}], False),
+        (_user(), [], False),
+        (_user(), [{"name": "o"}], True),
+        (types.SimpleNamespace(is_anonymous=False, sysadmin=True, name="root"), [], True),
+    ],
+)
+def test_conformance_is_shown_to_sysadmins_and_editors_only(helpers, user, organizations, expected):
+    tk = helpers.tk
+    tk.current_user = user
+    tk.get_action = lambda name: (lambda context, data_dict: organizations)
+    try:
+        assert helpers.can_see_conformance() is expected
+        assert helpers.get_helpers()["gdi_can_see_conformance"] is helpers.can_see_conformance
+    finally:
+        del tk.current_user, tk.get_action
+
+
+def test_a_failing_organization_lookup_means_no_conformance(helpers):
+    def broken(name):
+        raise RuntimeError("db down")
+
+    tk = helpers.tk
+    tk.current_user = _user()
+    tk.get_action = broken
+    try:
+        assert helpers.can_see_conformance() is False
+    finally:
+        del tk.current_user, tk.get_action

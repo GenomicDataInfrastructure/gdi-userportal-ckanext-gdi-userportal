@@ -9,7 +9,8 @@ languages left blank (``{"en": "Title", "nl": ""}``). Scheming's ``scheming_lang
 CKAN's ``get_translated`` only fall back to another language when the key is missing, so a page in
 Dutch would show nothing for the title. Dropping the empty languages from what ``package_show``
 returns lets every template and helper fall back as they do for a language that was never filled
-in. The stored value is not changed.
+in. The stored value is not changed because ``after_dataset_show`` skips a dataset that is read for an update
+(``for_update``, as ``package_patch`` does): what it returns would be saved.
 """
 
 from __future__ import annotations
