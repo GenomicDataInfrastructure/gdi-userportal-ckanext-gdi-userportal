@@ -8,8 +8,9 @@
 # is left out, and lives in fragments of the gdi_current pack.
 #
 # The shared fields R8 defines differently are listed under redefines below; the README describes
-# them. With both packs enabled the pack listed first decides: list healthdcat_r8 first to get the
-# R8 versions.
+# them. With both packs enabled the pack listed first decides, so a deployment that holds gdi_current
+# data lists gdi_current first and gets only the fields R8 alone defines; healthdcat_r8 first is for a
+# deployment without gdi_current data (see "Supported modes" in the README).
 #
 # conformance holds the properties R8 makes mandatory per access layer, generated from R8's
 # cardinality rules by conformance_build.py. related_resource and source are kept when this

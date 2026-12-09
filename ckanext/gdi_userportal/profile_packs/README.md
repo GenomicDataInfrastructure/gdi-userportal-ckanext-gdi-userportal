@@ -35,6 +35,29 @@ agent with `dct:type` (the `type` subfield) and writes the description of a publ
 every profile, and is labelled "Description" in R8. In R8 the email and the contact page of a health
 agent belong to its contact point, so the subfield `url` is labelled "Contact page".
 
+### Supported modes
+
+Both packs share **one** `dataset` type and one generated schema, so a field that both define has one shape, the one
+of the pack listed first. That gives three modes that work:
+
+| Mode | `GDI_METADATA_PROFILES` | What you get |
+|---|---|---|
+| gdi_current only | `gdi_current` (also when unset) | The portal's model, unchanged. |
+| R8 only | `healthdcat_r8` | The R8 model for every dataset. Only for a deployment without `gdi_current` data: a stored `gdi_current` dataset does not validate against the R8 shapes. |
+| gdi_current first, R8 added | `gdi_current healthdcat_r8` | Existing datasets keep their shapes. R8 contributes the 9 fields only it defines (`alternative_title`, `checksum` and `has_policy` of a distribution, `custodian`, `has_structured_data`, `hdab_coordinator`, `related_resource`, `source`, `variables`). |
+
+In the third mode an R8 source is stored in the **`gdi_current` shape** for the 16 fields both packs define differently
+(on the dataset `contact`, `creator`, `publisher`, `hdab`, `in_series`, `spatial_coverage`, `qualified_attribution`,
+`qualified_relation`, `was_generated_by`, `url` and `dcat_type`; on a distribution `access_services`, `access_url`,
+`download_url`, `availability` and `rights`). A value that has no place in that shape is dropped on import, with a
+warning where the harvester knows it. So "both" does **not** give an R8 source its full R8 model, and changing the
+order of the list changes how every source is stored: after `healthdcat_r8 gdi_current` the `gdi_current` sources lose
+the subfields R8 does not have, so do not reorder a deployment that holds data.
+
+What else follows the main profile, not the profile of the source: the export (`/dataset/<id>.ttl`, `catalog.ttl`,
+the DCAT endpoints) and the series schema. A deployment that needs the full R8 model for some datasets and the
+`gdi_current` model for others needs separate dataset types; that is not built.
+
 **The order matters for the fields R8 defines differently.** R8 defines `contact`, `spatial_coverage`, `publisher`,
 `creator`, `qualified_attribution`, `was_generated_by`, `hdab`, `qualified_relation` and the resource field
 `access_services` differently: a `vcard:Kind` contact point with an email and one contact page
@@ -135,7 +158,11 @@ and nested lists (variables, tables, columns) are indented.
 
 **Hiding.** Datasets of a harvest source whose `metadata_profile` is not enabled are hidden
 (`profile_visibility.py`); see "Datasets of a profile that is not enabled" in `docs/metadata-profiles.md`
-of `gdi-userportal-ckan-docker`.
+of `gdi-userportal-ckan-docker`. The hide is a **display filter, not access control**: it covers the search,
+`package_show`, `resource_show` and the resource views, but `package_list` (a direct database query) and
+`package_autocomplete` (a direct Solr query) still name the datasets, and it follows the *current* `metadata_profile`
+of the source, so editing a source changes what is hidden. A sysadmin can open a hidden dataset by its URL but does not
+find it in the search.
 
 **Empty properties.** A dataset page and a distribution page list what has a value. With the option
 `ckanext.gdi_userportal.show_empty_properties = true` (the environment variable
