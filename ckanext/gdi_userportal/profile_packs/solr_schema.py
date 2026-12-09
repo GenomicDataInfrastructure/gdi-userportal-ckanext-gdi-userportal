@@ -278,6 +278,13 @@ def _needs_reindex(changes: List[Tuple[str, object, object]]) -> bool:
     return any(key in REINDEX_ATTRIBUTES for key, _, _ in changes)
 
 
+def _takeover_changes(wanted: dict, serving: dict) -> List[Tuple[str, object, object]]:
+    """The differences between a field and the dynamic field that indexes it now. Dropping ``indexed`` is left out:
+    Solr takes a field that is no longer indexed without a reload (``status`` over the catch-all, tested), and it is
+    how a value too long to index is kept out of the index."""
+    return [change for change in _changes(wanted, serving) if change != ("indexed", True, False)]
+
+
 def _format_changes(changes: List[Tuple[str, object, object]]) -> str:
     return ", ".join("%s %s -> %s" % (key, _show(old), _show(new)) for key, old, new in changes)
 
@@ -316,7 +323,7 @@ def _field_command(
     so the change needs no reindex (the core is reloaded after it, see ``sync``).
     """
     if live_spec is None:
-        changes = _changes(spec, serving) if serving is not None else []
+        changes = _takeover_changes(spec, serving) if serving is not None else []
         if _needs_reindex(changes) and not (allow_replace or (unused is not None and unused(spec["name"]))):
             return None, Problem(
                 "%s %s: the core indexes it as the dynamic field %s now and %s needs a full reindex (clear the "
@@ -571,10 +578,21 @@ def _live_spec(command: Command, live: Optional[SolrSchema]) -> dict:
     return live.dynamic_fields[pattern] if pattern else {}
 
 
+def _command_changes(command: Command, live: Optional[SolrSchema]) -> List[Tuple[str, object, object]]:
+    """What a command changes compared with what the core has now (for an add of a field the dynamic field that
+    indexes it)."""
+    current = _live_spec(command, live)
+    if not current:
+        return []
+    if command[0] == "add-field":
+        return _takeover_changes(command[1], current)
+    return _changes(command[1], current)
+
+
 def _reindex_needed(command: Command, live: Optional[SolrSchema]) -> bool:
-    if command[0].endswith("copy-field") or not _live_spec(command, live):
+    if command[0].endswith("copy-field"):
         return False
-    return _needs_reindex(_changes(command[1], _live_spec(command, live)))
+    return _needs_reindex(_command_changes(command, live))
 
 
 def describe(command: Command, live: Optional[SolrSchema] = None) -> str:
@@ -585,7 +603,10 @@ def describe(command: Command, live: Optional[SolrSchema] = None) -> str:
     current = _live_spec(command, live)
     if name.startswith("replace-") or (name == "add-field" and current):
         changes = _changes(spec, current)
-        reindex = "; full reindex needed" if _needs_reindex(changes) else ""
+        if name == "add-field":
+            reindex = "; full reindex needed" if _needs_reindex(_command_changes(command, live)) else ""
+        else:
+            reindex = "; full reindex needed" if _needs_reindex(changes) else ""
         if name == "add-field":
             detail = ": %s%s" % (_format_changes(changes), reindex) if changes else ""
             return "add-field %s (takes over from the dynamic field %s%s)" % (spec["name"], current.get("name"), detail)
