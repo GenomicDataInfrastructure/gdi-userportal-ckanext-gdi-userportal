@@ -390,10 +390,15 @@ def test_the_status_of_a_harvest_source_is_not_indexed(solr, base):
     assert base.fields["status"]["indexed"] is False
 
 
-def test_the_status_field_is_not_a_leftover_when_the_core_is_synced(solr, base):
-    live = solr.SolrSchema(fields={"status": dict(base.fields["status"])}, field_types=set(base.field_types))
+def test_the_sync_adds_the_status_field_to_a_core_that_only_has_the_catch_all(solr, base):
+    # an existing core keeps its managed-schema, so the field reaches it through the Schema API
+    live = solr.SolrSchema(fields={}, dynamic_fields={"*": dict(base.dynamic_fields["*"])}, field_types=set(base.field_types))
+    wanted = solr.SolrSchema(fields={"status": dict(base.fields["status"])}, field_types=set(base.field_types))
 
-    assert "status" not in solr.leftovers(base, live)
+    commands, problems = solr.plan(wanted, live)
+
+    assert problems == []
+    assert commands == [("add-field", base.fields["status"])]
 
 
 # -- the difference with a running core --------------------------------------------------------------
