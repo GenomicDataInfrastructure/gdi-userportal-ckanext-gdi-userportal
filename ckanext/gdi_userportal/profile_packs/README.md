@@ -246,6 +246,15 @@ extra in every profile (`related_resource` and `source` in `healthdcat_r8`).
 
 Resource fields of retired profiles are not pruned by this command.
 
+`--delete` leaves two things alone. A dataset of a harvest source that names a retired profile is **hidden, not
+retired** (see "Hiding"): enabling the profile again brings it back, so its extras are only reported ("Kept, not
+pruned"), whatever `GDI_METADATA_PROFILES` says at that moment. And what it deletes it records: `metadata_modified` of
+the dataset is set, because the extras are part of the API output and a consumer that syncs on the modification time
+must notice. The search index is rebuilt for those datasets. What the command covers that a reharvest does not: a
+reharvest under an enabled profile also drops these extras (`package_update` replaces the whole set), but only for a
+dataset it updates (ckanext-harvest skips one whose `metadata_modified` is not newer), and not for a dataset made by
+hand, a deleted dataset or one of a source that no longer exists.
+
 ## Solr schema
 
 `solr/schema.xml` is written by hand. It holds what the dataset schema cannot say: the field types and their analyzers,
