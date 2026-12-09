@@ -333,7 +333,9 @@ plugin (`indexing.py`; the schema is read through `schema_fields.py`):
   what is listed is indexed: a geometry or a language map is not a useful filter. `derive_fields` makes the
   Solr field (a multi valued, stored string).
 - `text` says whether the field is searched as free text. It is, unless the field says `text: false` (for
-  identifiers, links, dates and ids that mean nothing as a search word). Every text in the field goes into
+  identifiers, links, dates and ids that mean nothing as a search word; one trap: `solr/schema.xml` copies every
+  `vocab_*` field into `text` itself, so `text: false` does not hold for a field that is stored as `vocab_<name>`).
+  Every text in the field goes into
   Solr's free-text field `text`, in every language and subfield, and so does every label that CKAN's
   `term_translation` table has for a URI or code in it (in every language): a dataset that has
   `.../authority/place/NLD_UTC` in `spatial_coverage` is found by "Utrecht". The labels of the terms in the
