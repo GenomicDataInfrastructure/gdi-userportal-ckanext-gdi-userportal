@@ -17,7 +17,7 @@ FAILING = [{"name": "HealthDCAT-AP R8", "conformant": False, "missing": ["publis
 PAGE = {"error": False, "basis": "source", "access_layer": None, "profiles": FAILING, "failing": FAILING}
 
 
-def render(name, *, visible, page=PAGE, resource=None, parent_blocks=("notes", "resource_item_title")):
+def render(name, *, visible, page=PAGE, resource=None, parent_blocks=("notes", "resource_item_title"), asked=None):
     """Render a template; ``ckan_extends`` becomes an extends of an empty parent holding the blocks."""
     source = (TEMPLATES / name).read_text(encoding="utf-8").replace("{% ckan_extends %}", '{% extends "parent" %}')
     parent = "".join("{% block " + block + " %}{% endblock %}" for block in parent_blocks)
@@ -27,7 +27,12 @@ def render(name, *, visible, page=PAGE, resource=None, parent_blocks=("notes", "
         gdi_profile_conformance=lambda record: page,
         gdi_resource_conformance=lambda dataset, res: resource,
     )
-    context = {"h": helpers, "_": lambda text: text, "pkg": {}, "package": {}, "res": {}}
+    def translate(text):
+        if asked is not None:
+            asked.append(text)
+        return text
+
+    context = {"h": helpers, "_": translate, "pkg": {}, "package": {}, "res": {}}
     return environment.get_template("t").render(**context)
 
 
@@ -80,3 +85,32 @@ def test_the_distribution_page_has_no_grey_distribution_badge():
 
     assert "bg-secondary" not in html and "does not conform" in html
     assert render("snippets/resource_conformance.html", visible=False, resource=resource).strip() == ""
+
+
+def test_no_text_is_built_from_translated_fragments():
+    """A translator gets whole sentences: the words around the profile and the fields are not strings of their own."""
+    reason = {"name": "R8", "conformant": False, "missing": [], "reason": "no access layer"}
+    pages = [{**PAGE, "profiles": [reason], "failing": [reason]}, PAGE]
+    resource = {"error": False, "kind": "sample", "profiles": FAILING, "failing": FAILING}
+    asked = []
+
+    for page in pages:
+        render("snippets/package_item.html", visible=True, page=page, asked=asked)
+        render("snippets/profile_conformance.html", visible=True, page=page, asked=asked)
+    render("package/snippets/resource_item.html", visible=True, resource=resource, asked=asked)
+    render("snippets/resource_conformance.html", visible=True, resource=resource, asked=asked)
+
+    assert "missing" not in asked and "Does not conform to" not in asked and "Not conformant" not in asked
+    for sentence in (
+        "Does not conform to %(profile)s: missing %(fields)s",
+        "Does not conform to %(profile)s: %(reason)s",
+        "does not conform: missing %(fields)s",
+        "does not conform: %(reason)s",
+    ):
+        assert sentence in asked, sentence
+
+
+def test_the_tooltip_of_a_badge_is_one_sentence_with_the_profile_and_the_fields():
+    html = render("snippets/package_item.html", visible=True)
+
+    assert 'title="Does not conform to HealthDCAT-AP R8: missing publisher, contact"' in html

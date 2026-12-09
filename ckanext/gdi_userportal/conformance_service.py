@@ -29,18 +29,22 @@ from ckanext.gdi_userportal.profile_packs import generator as profile_generator
 
 log = logging.getLogger(__name__)
 
-# The failures already logged. A page that fails for every dataset logs each distinct failure once, not once per
-# dataset per request; the tests clear it.
-_logged_failures: set = set()
+# When true a failure is raised instead of absorbed: the tests set it, so that a bug fails a test and does not show
+# up as a grey "Conformance unavailable" badge. A running portal never sets it.
+STRICT = False
 
 
-def _report_failure(message: str, error: Exception) -> None:
-    """Log a failure that a page absorbed at ERROR, once per message, exception type and text."""
-    key = (message, type(error).__name__, str(error))
-    if key in _logged_failures:
-        return
-    _logged_failures.add(key)
-    log.error("%s: %s: %s", message, type(error).__name__, error, exc_info=error)
+def _absorb(message: str, error: Exception, record=None) -> None:
+    """A page absorbed a failure: log it at WARNING, every time, with the id of the record and the traceback.
+
+    A page must render whatever the data and the configuration hold, so the failure does not propagate; it is not
+    deduplicated either, because a failure that recurs for days is a bug that somebody has to see. With ``STRICT``
+    it is raised again.
+    """
+    if STRICT:
+        raise error
+    identifier = record.get("id") if isinstance(record, Mapping) else None
+    log.warning("%s (record %s): %s: %s", message, identifier, type(error).__name__, error, exc_info=error)
 
 
 # Records read from the search per request of the report: below ckan.search.rows_max (1000).
@@ -147,7 +151,7 @@ def empty_property_scope(record, section, config, lookup=None):
     built from the packs), has no restriction. ``section`` is ``dataset_fields`` or ``resource_fields``;
     ``lookup`` is as for ``page_indicator``. Never raises. On a failure the scope is empty, so no empty property
     is listed: a dataset that may belong to a narrower profile must not show the fields of the others, which is
-    what listing every field would do. The failure is logged at ERROR.
+    what listing every field would do. The failure is logged at WARNING.
     """
     try:
         if not isinstance(record, Mapping) or record.get("type", DATASET) != DATASET:
@@ -157,7 +161,7 @@ def empty_property_scope(record, section, config, lookup=None):
             return None
         return frozenset().union(*(profile_fields(name)[section] for name in names))
     except Exception as error:  # noqa: BLE001 - a page must render whatever the data and the configuration hold
-        _report_failure("Could not tell which empty properties to list for a record", error)
+        _absorb("Could not tell which empty properties to list for a record", error, record)
         return frozenset()
 
 
@@ -282,7 +286,7 @@ def page_indicator(record, config, source_profiles=None):
     it every enabled profile is used. None when no indicator applies (the record is neither a dataset nor a
     series, or no profile applies to it). When the conformance cannot be computed (a broken pack or
     configuration, a failing lookup) the result is ``unavailable()``, which the page shows as such, and the
-    failure is logged. Never raises.
+    failure is logged at WARNING every time. Never raises (unless ``STRICT``).
     """
     try:
         kind = record.get("type", DATASET) if isinstance(record, Mapping) else None
@@ -296,7 +300,7 @@ def page_indicator(record, config, source_profiles=None):
         else:
             result = evaluate_dataset(record, config, names)
     except Exception as error:  # noqa: BLE001 - a page must render whatever the data and the configuration hold
-        _report_failure("Could not compute the metadata profile conformance of a record", error)
+        _absorb("Could not compute the metadata profile conformance of a record", error, record)
         return unavailable()
     return {
         "kind": kind,
@@ -329,7 +333,7 @@ def resource_indicator(dataset, resource, config, source_profiles=None):
             return None
         outcomes = profile_conformance.evaluate_class(resource, names, _rules(names), "distribution")["profiles"]
     except Exception as error:  # noqa: BLE001 - a page must render whatever the data and the configuration hold
-        _report_failure("Could not compute the metadata profile conformance of a distribution", error)
+        _absorb("Could not compute the metadata profile conformance of a distribution", error, dataset)
         return unavailable()
     return {"kind": resource_kind(dataset, resource), "basis": basis, **_checked_entries(outcomes)}
 

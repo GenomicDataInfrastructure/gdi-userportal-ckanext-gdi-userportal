@@ -16,7 +16,7 @@ SPDX-License-Identifier: Apache-2.0
   {%- elif indicator and indicator.failing %}
     <p class="profile-conformance mb-2">
       {%- for profile in indicator.failing %}
-        <span class="badge bg-warning text-dark" title="{{ _('Does not conform to') }} {{ profile.name }}{% if profile.missing %}: {{ _('missing') }} {{ profile.missing | join(', ') }}{% elif profile.reason %}: {{ profile.reason }}{% endif %}">
+        <span class="badge bg-warning text-dark" title="{% if profile.missing %}{{ _('Does not conform to %(profile)s: missing %(fields)s') % {'profile': profile.name, 'fields': profile.missing | join(', ')} }}{% elif profile.reason %}{{ _('Does not conform to %(profile)s: %(reason)s') % {'profile': profile.name, 'reason': profile.reason} }}{% else %}{{ _('Does not conform to %(profile)s') % {'profile': profile.name} }}{% endif %}">
           <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
           {%- if profile.missing -%}
             {{ _('Not conformant: %(profile)s (%(count)s missing)') % {'profile': profile.name, 'count': profile.missing | length} }}

@@ -206,7 +206,8 @@ class (default 1000); a section that lost some is marked `truncated`, and so is 
 counts stay the totals. `profiles conformance` lists every item and calls the same code without the cap.
 A record that no selected profile applies to is counted under `skipped`, not as checked. When a
 conformance cannot be computed (a broken pack or configuration, a failing lookup) the page shows
-"Conformance unavailable" and the failure is logged at ERROR once per message; it is not hidden.
+"Conformance unavailable" and every failure is logged at WARNING with the id of the record and the traceback; it
+is not hidden. The tests set `conformance_service.STRICT`, which raises the failure again, so a bug fails a test.
 
 The file of `healthdcat_r8` is **generated** from R8's cardinality rules and is never edited by hand:
 

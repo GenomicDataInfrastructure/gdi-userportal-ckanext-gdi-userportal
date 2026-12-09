@@ -20,7 +20,7 @@ SPDX-License-Identifier: Apache-2.0
       <span class="badge bg-light text-dark ms-1"><i class="fa fa-question-circle" aria-hidden="true"></i> {{ _('Conformance unavailable') }}</span>
     {%- else %}
       {%- for profile in indicator.failing %}
-        <span class="badge bg-warning text-dark ms-1" title="{{ _('Does not conform to') }} {{ profile.name }}: {{ _('missing') }} {{ profile.missing | join(', ') }}">
+        <span class="badge bg-warning text-dark ms-1" title="{{ _('Does not conform to %(profile)s: missing %(fields)s') % {'profile': profile.name, 'fields': profile.missing | join(', ')} }}">
           <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
           {{ _('Not conformant: %(profile)s (%(count)s missing)') % {'profile': profile.name, 'count': profile.missing | length} }}
         </span>

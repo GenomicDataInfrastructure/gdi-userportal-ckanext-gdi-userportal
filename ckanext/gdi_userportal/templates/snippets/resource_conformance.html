@@ -34,7 +34,7 @@ res - the distribution.
             <span class="small text-muted">{{ _('conforms') }}</span>
           {%- else %}
             <span class="badge bg-warning text-dark"><i class="fa fa-exclamation-triangle" aria-hidden="true"></i> {{ profile.name }}</span>
-            <span class="small text-muted">{{ _('does not conform') }}: {{ _('missing') }} {{ profile.missing | join(', ') }}</span>
+            <span class="small text-muted">{{ _('does not conform: missing %(fields)s') % {'fields': profile.missing | join(', ')} }}</span>
           {%- endif %}
         </li>
       {%- endfor %}

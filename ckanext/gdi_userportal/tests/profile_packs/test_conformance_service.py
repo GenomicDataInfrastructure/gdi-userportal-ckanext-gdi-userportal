@@ -70,10 +70,15 @@ def series(name="ser", source=None, **fields):
 
 
 @pytest.fixture(autouse=True)
-def fresh_failure_log():
-    service._logged_failures.clear()
-    yield
-    service._logged_failures.clear()
+def strict(monkeypatch):
+    """A failure the page would absorb raises in these tests, so a bug fails a test and shows no grey badge."""
+    monkeypatch.setattr(service, "STRICT", True)
+
+
+@pytest.fixture
+def guarded(monkeypatch):
+    """The page guard as it runs in the portal: a failure is absorbed and logged."""
+    monkeypatch.setattr(service, "STRICT", False)
 
 
 class Lookup:
@@ -242,57 +247,70 @@ def test_a_dataset_of_the_old_shape_is_not_conformant_and_does_not_raise():
     assert "distributions" not in indicator
 
 
-def test_a_broken_configuration_gives_the_unavailable_indicator_and_an_error_log(caplog):
+def test_a_broken_configuration_gives_the_unavailable_indicator_and_a_warning(guarded, caplog):
     broken_config = {"ckanext.dcat.metadata_profiles": "no_such_profile"}
 
-    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+    with caplog.at_level(logging.WARNING, logger="ckanext.gdi_userportal.conformance_service"):
         indicator = service.page_indicator(dataset(), broken_config)
 
     assert indicator == {"error": True}
-    assert [record.levelname for record in caplog.records] == ["ERROR"]
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert "record id-" in caplog.records[0].getMessage()
 
 
-def test_a_failing_lookup_gives_the_unavailable_indicator_instead_of_no_indicator():
+def test_a_failing_lookup_gives_the_unavailable_indicator_instead_of_no_indicator(guarded):
     def broken(source_ids):
         raise RuntimeError("database down")
 
     assert service.page_indicator(dataset(source=R8_SOURCE), BOTH, broken) == {"error": True}
 
 
-def test_a_failure_is_logged_once_per_message_and_type_not_once_per_dataset(caplog):
+def test_every_failure_is_logged_not_once_per_message(guarded, caplog):
     broken_config = {"ckanext.dcat.metadata_profiles": "no_such_profile"}
 
-    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+    with caplog.at_level(logging.WARNING, logger="ckanext.gdi_userportal.conformance_service"):
         for name in ("a", "b", "c"):
             assert service.page_indicator(dataset(name), broken_config) == {"error": True}
             assert service.resource_indicator(dataset(name), resource(), broken_config) == {"error": True}
 
-    assert len(caplog.records) == 2
-    assert caplog.records[0].exc_info is not None
+    assert len(caplog.records) == 6
+    assert all(record.exc_info is not None and record.levelname == "WARNING" for record in caplog.records)
+    assert {"id-a", "id-b", "id-c"} <= {word.strip("()):") for record in caplog.records for word in record.getMessage().split()}
 
 
-def test_a_different_failure_is_logged_again(caplog):
+def test_the_log_does_not_remember_failures(guarded, caplog):
+    """A failure that recurs for days is logged each time and nothing grows in the process."""
+    def broken(source_ids):
+        raise RuntimeError("database down, record-specific text")
+
+    assert not hasattr(service, "_logged_failures")
+    with caplog.at_level(logging.WARNING, logger="ckanext.gdi_userportal.conformance_service"):
+        for _ in range(3):
+            service.page_indicator(dataset(source=R8_SOURCE), BOTH, broken)
+
+    assert len(caplog.records) == 3
+
+
+def test_in_strict_mode_a_failure_is_raised_so_a_bug_fails_a_test():
     def broken(source_ids):
         raise RuntimeError("database down")
 
-    def other(source_ids):
-        raise OSError("connection reset")
-
-    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+    with pytest.raises(RuntimeError, match="database down"):
         service.page_indicator(dataset(source=R8_SOURCE), BOTH, broken)
-        service.page_indicator(dataset(source=R8_SOURCE), BOTH, other)
+    with pytest.raises(RuntimeError):
+        service.resource_indicator(dataset(source=R8_SOURCE), resource(), BOTH, broken)
+    with pytest.raises(RuntimeError):
+        scope(dataset(source=R8_SOURCE), lookup=broken)
 
-    assert len(caplog.records) == 2
 
-
-def test_a_distribution_whose_conformance_cannot_be_computed_gives_the_unavailable_indicator(caplog):
+def test_a_distribution_whose_conformance_cannot_be_computed_gives_the_unavailable_indicator(guarded, caplog):
     broken_config = {"ckanext.dcat.metadata_profiles": "no_such_profile"}
 
-    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+    with caplog.at_level(logging.WARNING, logger="ckanext.gdi_userportal.conformance_service"):
         indicator = service.resource_indicator(dataset(), resource(), broken_config)
 
     assert indicator == {"error": True}
-    assert [record.levelname for record in caplog.records] == ["ERROR"]
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
 
 
 def test_a_dataset_without_a_type_is_a_dataset():
@@ -784,17 +802,17 @@ def test_the_scope_asks_for_the_source_of_the_dataset_once():
     assert lookup.calls == [[R8_SOURCE]]
 
 
-def test_a_failing_lookup_lists_no_empty_property_and_logs_an_error(caplog):
+def test_a_failing_lookup_lists_no_empty_property_and_logs_a_warning(guarded, caplog):
     def broken(_source_ids):
         raise RuntimeError("the database is gone")
 
-    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.conformance_service"):
+    with caplog.at_level(logging.WARNING, logger="ckanext.gdi_userportal.conformance_service"):
         assert scope(dataset(source=R8_SOURCE), lookup=broken) == frozenset()
 
-    assert [record.levelname for record in caplog.records] == ["ERROR"]
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
 
 
-def test_a_failing_profile_lists_no_empty_property(monkeypatch):
+def test_a_failing_profile_lists_no_empty_property(guarded, monkeypatch):
     def broken(profile):
         raise RuntimeError("the pack is broken")
 
