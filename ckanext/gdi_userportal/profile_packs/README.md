@@ -206,7 +206,8 @@ class (default 1000); a section that lost some is marked `truncated`, and so is 
 counts stay the totals. `profiles conformance` lists every item and calls the same code without the cap.
 A record that no selected profile applies to is counted under `skipped`, not as checked. When a
 conformance cannot be computed (a broken pack or configuration, a failing lookup) the page shows
-"Conformance unavailable" and the failure is logged at ERROR once per message; it is not hidden.
+"Conformance unavailable" and every failure is logged at WARNING with the id of the record and the traceback; it
+is not hidden. The tests set `conformance_service.STRICT`, which raises the failure again, so a bug fails a test.
 
 The file of `healthdcat_r8` is **generated** from R8's cardinality rules and is never edited by hand:
 
@@ -359,6 +360,16 @@ python3 -m ckanext.gdi_userportal.profile_packs.solr_schema reload --solr-url "$
 The fields come from every schema in `scheming.dataset_schemas` of the ini (the generated `dataset.yaml` and the series
 schema, which has fields the dataset schema lacks, such as `series_order_field`), merged by field name with the first
 definition winning.
+
+**An existing core keeps its definitions.** The fields that `schema.xml` of main declared and that the sync derives now
+(`tests/profile_packs/fixtures/main_solr_fields.json` is a copy of those declarations) must come out with the same type,
+`indexed`, `stored`, `multiValued` and `docValues`, because a changed one is refused by the first sync (it needs a
+reindex) on every start until someone runs `--allow-replace`. That is why the URL lists `analytics`, `distribution`,
+`documentation`, `sample` and `applicable_legislation` say `solr: {index: false}`, and the typical ages say
+`solr: {type: pint, store: false}`. `test_a_field_main_declared_is_derived_with_the_definition_main_gave_it` compares
+them for every pack and pair, so a change of a default cannot slip through. Four fields main declared are described by
+no pack any more (`population_coverage`, `provenance`, `vocab_qualified_attribution_agent_name` and
+`vocab_qualified_attribution_role`); they stay in an existing core until the leftovers are removed.
 
 **Leftovers are removed on request only.** A leftover is an explicit field of the core that is not in `schema.xml` and
 not made from any schema: the fields of a retired profile, the fields of repeating fields an older version made

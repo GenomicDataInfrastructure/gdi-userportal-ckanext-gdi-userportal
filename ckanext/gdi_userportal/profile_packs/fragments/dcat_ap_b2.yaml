@@ -19,6 +19,7 @@ resource_fields:
     help_text: Language or languages of the resource.
 
   - field_name: documentation
+    solr: {index: false}
     label: Documentation
     preset: multiple_text
     validators: ignore_missing scheming_multiple_text
@@ -32,6 +33,7 @@ resource_fields:
     help_text: An established schema to which the described resource conforms.
 
   - field_name: applicable_legislation
+    solr: {index: false}
     translate: true
     label: Applicable legislation
     preset: multiple_text
