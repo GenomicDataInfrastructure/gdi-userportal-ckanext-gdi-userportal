@@ -26,8 +26,9 @@ the fields in the schema (``README.md``, section "Solr schema"):
     the URI prefix the values of the field are indexed with: a value that starts with the same prefix in the other
     scheme (``https`` for ``http``) gets this one, and doubles go (``canonicalise_uris``);
 ``multiple: false``
-    the Solr field holds one value although the scheming field is a list: the first value is kept, and
-    ``all_values`` names a second Solr field that gets all of them.
+    the Solr field holds one value although the scheming field is a list: the first value is kept. It is for a
+    field that CKAN itself defines as one value (``url``); a field of a profile is multi valued in Solr whatever
+    the profile says (``multiple: true``), so a filter on it does not change with the profile.
 
 A multilingual keyword field (preset ``fluent_tags``, named ``<x>_translated``) adds its keywords to ``<x>``
 (``merge_translated_keywords``): no mark is needed, as for the free text.
@@ -180,10 +181,7 @@ def normalise(document: dict, field: Mapping) -> dict:
 
 
 def keep_one_value(document: dict, field: Mapping) -> dict:
-    """For a list field whose Solr field is single valued (``solr: {multiple: false}``) keep the first value.
-
-    ``solr: {all_values: <solr field>}`` puts all of them in a second, multi valued field.
-    """
+    """For a list field whose Solr field is single valued (``solr: {multiple: false}``) keep the first value."""
     options = schema_fields.solr_options(field)
     if options.get("multiple") is not False or not schema_fields.is_multiple(field):
         return document
@@ -192,8 +190,6 @@ def keep_one_value(document: dict, field: Mapping) -> dict:
     if not isinstance(value, (list, tuple)):
         return document
     values = [str(item) for item in value if not _is_empty(item)]
-    if options.get("all_values") and values:
-        document[options["all_values"]] = list(dict.fromkeys(values))
     if values:
         document[name] = values[0]
     else:

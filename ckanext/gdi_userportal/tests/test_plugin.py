@@ -1190,19 +1190,20 @@ class TestBuildTemporalCoverageRanges:
         assert "temporal_coverage_max" not in result
 
 
-def test_before_dataset_index_keeps_one_value_of_the_landing_page_and_type_for_solr(r8_indexing_schema):
+def test_before_dataset_index_keeps_one_landing_page_and_all_types_for_solr(r8_indexing_schema):
     plugin_instance = plugin.GdiUserPortalPlugin()
 
     result = plugin_instance.before_dataset_index(
         {"url": ["http://example.org/p1", "http://example.org/p2"], "dcat_type": ["http://example.org/t1", "http://example.org/t2"]}
     )
 
+    # url is a CKAN core field and one value in Solr; the type is a list in Solr and has no second field
     assert result["url"] == "http://example.org/p1"
-    assert result["dcat_type"] == "http://example.org/t1"
-    assert result["vocab_dcat_type"] == ["http://example.org/t1", "http://example.org/t2"]
+    assert result["dcat_type"] == ["http://example.org/t1", "http://example.org/t2"]
+    assert "vocab_dcat_type" not in result
 
 
-def test_before_dataset_index_reads_a_json_landing_page_and_leaves_single_values_alone(r8_indexing_schema):
+def test_before_dataset_index_reads_a_json_landing_page_and_leaves_a_single_type_alone(r8_indexing_schema):
     plugin_instance = plugin.GdiUserPortalPlugin()
 
     result = plugin_instance.before_dataset_index({"url": '["http://example.org/p1"]', "dcat_type": "http://example.org/t1"})
@@ -1212,10 +1213,10 @@ def test_before_dataset_index_reads_a_json_landing_page_and_leaves_single_values
     assert "vocab_dcat_type" not in result
 
 
-def test_before_dataset_index_drops_an_empty_list_of_types(r8_indexing_schema):
+def test_before_dataset_index_leaves_an_empty_list_of_types_empty(r8_indexing_schema):
     plugin_instance = plugin.GdiUserPortalPlugin()
 
-    assert "dcat_type" not in plugin_instance.before_dataset_index({"dcat_type": []})
+    assert plugin_instance.before_dataset_index({"dcat_type": []}).get("dcat_type") in (None, [])
 
 
 def test_before_dataset_index_indexes_the_relations_and_roles_of_a_relationship_that_hold_lists():
@@ -1235,15 +1236,15 @@ def test_before_dataset_index_indexes_the_relations_and_roles_of_a_relationship_
     assert result["qualified_relation_uri"] == ["http://example.org/rel"]
 
 
-def test_the_landing_page_and_type_are_flattened_after_the_extras_are_parsed_into_lists(r8_indexing_schema):
+def test_the_types_are_a_list_after_the_extras_are_parsed_into_lists(r8_indexing_schema):
     plugin_instance = plugin.GdiUserPortalPlugin()
 
     result = plugin_instance.before_dataset_index(
         {"extras_dcat_type": json.dumps(["http://example.org/t1", "http://example.org/t2"])}
     )
 
-    assert result["dcat_type"] == "http://example.org/t1"
-    assert result["vocab_dcat_type"] == ["http://example.org/t1", "http://example.org/t2"]
+    assert result["dcat_type"] == ["http://example.org/t1", "http://example.org/t2"]
+    assert "vocab_dcat_type" not in result
 
 
 def test_before_dataset_index_expands_lists_that_are_stored_as_json_inside_a_subfield():

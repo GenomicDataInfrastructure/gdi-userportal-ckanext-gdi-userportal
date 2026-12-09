@@ -88,6 +88,16 @@ def test_every_dataset_field_has_a_solr_field_of_its_own(generator, solr, base, 
 
 
 @pytest.mark.parametrize("packs", PACKS, ids="+".join)
+def test_the_type_of_a_dataset_is_multi_valued_in_solr_in_every_profile_and_has_no_second_field(generator, solr, base, packs):
+    # one definition whichever profile is first: switching the mode must not change the field (that needs a reindex)
+    fields = generator.build_schema(packs).schema["dataset_fields"]
+    wanted = solr.wanted_schema(base, fields)
+
+    assert wanted.fields["dcat_type"]["multiValued"] is True
+    assert "vocab_dcat_type" not in wanted.fields
+
+
+@pytest.mark.parametrize("packs", PACKS, ids="+".join)
 def test_a_repeating_field_has_no_solr_field_of_its_own_but_the_fields_it_is_flattened_into(generator, solr, base, packs):
     fields = generator.build_schema(packs).schema["dataset_fields"]
     wanted = solr.wanted_schema(base, fields)

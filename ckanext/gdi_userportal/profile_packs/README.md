@@ -103,8 +103,9 @@ Consumers that read one value of each (the Discovery Service) have to handle lis
 serves them; see "Known limits" in `docs/metadata-profiles.md` of `gdi-userportal-ckan-docker`.
 
 The identifier stays single-valued. The RDF profile of `healthdcat_r8` (in ckanext-dcat) keeps the first value and logs
-a warning when it drops others. The Solr fields of `url` and `dcat_type` hold one value each: `multiple: false` in the
-`solr` key, see "Solr schema".
+a warning when it drops others. The Solr field of `url` holds one value (`multiple: false` in the `solr` key, because CKAN
+defines `url` as one value); the Solr field of `dcat_type` is multi valued in every profile, so its filter does not change with
+the mode. See "Solr schema".
 
 The R8 variants of the agent snippets and of `access_services` are copies. The tests in `test_healthdcat_r8_pack.py`
 check that each equals the `gdi_current` one plus what R8 adds and minus what it leaves out.
@@ -319,8 +320,8 @@ key of the fields in the schema, not by a list of names in the plugin (`indexing
   solr: {prefix: vocab_qualified_attribution, flatten: [role, agent.name]}   # a dot reaches into a subfield
 - field_name: in_series
   solr: {text: false}                     # not searched as free text (ids); every other field is
-- field_name: dcat_type
-  solr: {multiple: false, all_values: vocab_dcat_type}   # the first value, and all of them
+- field_name: url
+  solr: {multiple: false}                 # the first value; for a field CKAN itself defines as one value
 - field_name: theme
   solr: {canonical_prefix: "http://publications.europa.eu/resource/authority/data-theme/"}
 ```
@@ -342,8 +343,9 @@ key of the fields in the schema, not by a list of names in the plugin (`indexing
   repeating subfields gets its JSON text decoded to a list. Use `decode: false` for a field that another plugin reads
   as text while indexing: this plugin runs before ckanext-dataset-series, which does `json.loads` on `in_series`.
 - `multiple: false` (with the `type`, `index` and `store` keys of the section above) says the Solr field holds one value
-  although the scheming field is a list, as for the landing page and the type of `healthdcat_r8`. The first value is
-  kept, and `all_values` names a second Solr field that gets all of them.
+  although the scheming field is a list, as for the landing page of `healthdcat_r8` (`url` is a CKAN core field). The first
+  value is kept. `multiple: true` says the opposite for a field that is one value in a profile and a list in another, so
+  that its Solr field is the same in every profile (`dcat_type`).
 - `canonical_prefix` is the URI prefix a field is indexed with: a value that starts with the same prefix in the other
   scheme (`https://publications.europa.eu/...` for the `http` one above) is indexed with the prefix given, and doubles
   go. So one theme is one filter value, whichever form a source used. Other values are not touched.

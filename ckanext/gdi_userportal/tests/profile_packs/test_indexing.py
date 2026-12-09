@@ -346,29 +346,29 @@ def test_a_repeating_field_that_only_has_its_extras_copy_gets_its_value_from_the
 
 
 def single(**solr):
-    return multiple("dcat_type", solr={"multiple": False, **solr})
+    return multiple("url", solr={"multiple": False, **solr})
 
 
-def test_the_first_value_is_kept_and_all_of_them_go_to_the_second_field():
-    document = {"dcat_type": ["a", "b", "a"]}
+def test_the_first_value_is_kept():
+    result = indexing.keep_one_value({"url": ["a", "b", "a"]}, single())
 
-    result = indexing.keep_one_value(document, single(all_values="vocab_dcat_type"))
-
-    assert result["dcat_type"] == "a"
-    assert result["vocab_dcat_type"] == ["a", "b"]
+    assert result == {"url": "a"}
 
 
 def test_a_json_list_is_read_and_a_single_value_is_left_alone():
-    assert indexing.keep_one_value({"dcat_type": '["a", "b"]'}, single())["dcat_type"] == "a"
-    assert indexing.keep_one_value({"dcat_type": "a"}, single()) == {"dcat_type": "a"}
+    assert indexing.keep_one_value({"url": '["a", "b"]'}, single())["url"] == "a"
+    assert indexing.keep_one_value({"url": "a"}, single()) == {"url": "a"}
 
 
 def test_an_empty_list_leaves_no_value():
-    assert indexing.keep_one_value({"dcat_type": []}, single(all_values="vocab_dcat_type")) == {}
+    assert indexing.keep_one_value({"url": []}, single()) == {}
 
 
 def test_a_field_that_is_not_marked_single_valued_keeps_its_list():
     assert indexing.keep_one_value({"dcat_type": ["a", "b"]}, multiple("dcat_type")) == {"dcat_type": ["a", "b"]}
+    assert indexing.keep_one_value({"dcat_type": ["a", "b"]}, multiple("dcat_type", solr={"multiple": True})) == {
+        "dcat_type": ["a", "b"]
+    }
 
 
 # -- the whole schema ------------------------------------------------------------------------------
@@ -661,9 +661,9 @@ def test_a_collected_path_keeps_zero_and_false(value):
 
 
 def test_keep_one_value_keeps_zero_as_the_first_value_instead_of_the_next_one():
-    assert indexing.keep_one_value({"dcat_type": [0, "a"]}, single())["dcat_type"] == "0"
-    assert indexing.keep_one_value({"dcat_type": [False]}, single())["dcat_type"] == "False"
-    assert indexing.keep_one_value({"dcat_type": ["", "a"]}, single())["dcat_type"] == "a"
+    assert indexing.keep_one_value({"url": [0, "a"]}, single())["url"] == "0"
+    assert indexing.keep_one_value({"url": [False]}, single())["url"] == "False"
+    assert indexing.keep_one_value({"url": ["", "a"]}, single())["url"] == "a"
 
 
 # -- a text that starts like a list but is not JSON ----------------------------------------------------

@@ -24,6 +24,7 @@ dataset_fields:
 
   - field_name: dcat_type
     translate: true
+    solr: {multiple: true}   # R8 allows several types; the Solr field is the same in every profile, so a filter on it keeps working
     label: Type
     help_text: The type of the dataset.
     # TODO: controlled vocabulary?
