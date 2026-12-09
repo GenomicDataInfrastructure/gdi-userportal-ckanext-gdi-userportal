@@ -330,8 +330,12 @@ key of the fields in the schema, not by a list of names in the plugin (`indexing
   geometry or a language map is not a useful filter. `derive_fields` makes the Solr field (a multi valued, stored string).
 - `text` says whether the field's values are put in the free text by the indexing. It does, unless the field says
   `text: false` (for identifiers, links, dates and ids that mean nothing as a search word; one trap: `solr/schema.xml` copies
-  every `vocab_*` field into `text` itself, so `text: false` does not hold for a field stored as `vocab_<name>`). The other ways values reach
-  the free text are listed under "What reaches the free text". The JSON text CKAN makes of a field (`extras_<field>`) and
+  every `vocab_*` field into `text` itself, so `text: false` does not hold for a field stored as `vocab_<name>`). The labels of a
+  term in every language (CKAN's `term_translation`) are added only for the values of a field that says `translate`, and of the
+  subfields that do (also for the `translate` fields of a distribution): a theme, a language, a place. A field without that mark
+  (an identifier, an e-mail address, a date, a URL, a description) is searched by its own text and never looked up, so a free-text
+  query such as "health" matches the datasets that are about health, not everything with a code that has a label. After a
+  migration that changes labels, rebuild the index. The JSON text CKAN makes of a field (`extras_<field>`) and
   the objects of a repeating field are dropped from the document, so they are not indexed. A list of plain values
   (`theme`) stays under its own name, for the filters.
 - `decode` is set on a list field to keep its JSON text as it is. Without it, a field that holds a list and has no

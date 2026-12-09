@@ -352,6 +352,37 @@ def _drop_json_copies(document: dict, name: str) -> None:
         del document[name]
 
 
+def _marked_texts(value: Any, plan: Mapping) -> List[str]:
+    """The texts of the subfields a translation plan marks, in a value that is a row or a list of rows."""
+    value = _decode(value)
+    if isinstance(value, (list, tuple)):
+        return [text for row in value for text in _marked_texts(row, plan)]
+    if not isinstance(value, Mapping):
+        return []
+    texts: List[str] = []
+    for name, node in plan.items():
+        if node["mark"] is not None:
+            texts.extend(_texts(value.get(name)))
+        elif node["children"]:
+            texts.extend(_marked_texts(value.get(name), node["children"]))
+    return texts
+
+
+def _term_texts(value: Any, field: Mapping) -> List[str]:
+    """What the value of a field says that names a term with a label: all of it for a field that says
+    ``translate``, else the texts of its subfields that do."""
+    if schema_fields.translate_options(field) is not None:
+        return _texts(value)
+    plan = schema_fields.translation_plan(schema_fields.subfields(field))
+    return _marked_texts(value, plan) if plan else []
+
+
+def _field_value(document: dict, name: str) -> Any:
+    """The value of a field: its own, or its ``extras_`` copy."""
+    value = document.get(name)
+    return document.get(EXTRAS_PREFIX + name) if value in (None, "") else value
+
+
 def _lookupable(text: str) -> bool:
     """Whether a text can be a term that has a label: a URI or a code, not a sentence."""
     return len(text) <= _MAX_TERM_LENGTH and not any(char.isspace() for char in text)
@@ -366,19 +397,24 @@ def free_text_all(
     """Put what the fields say, and the labels of their terms, in the free-text Solr field.
 
     A field is searched as free text unless it says ``solr: {text: false}``: every text in it, in every language
-    and subfield, and for a URI or code that has translations (CKAN's ``term_translation``) its labels in every
-    language, so that "Utrecht" finds the dataset that has ``.../place/NLD_UTC`` in a property. The JSON text
-    CKAN made of the field (``extras_<field>``) and the objects of a repeating field are dropped from the
-    document: Solr would index their braces and keys, or the objects as one string.
+    and subfield. The labels are added only for the values of a field that says ``translate`` (and of the
+    subfields that do): a vocabulary term, a URI or a code, so that "Utrecht" finds the dataset that has
+    ``.../place/NLD_UTC`` in a property. Any other field (an identifier, an e-mail address, a date, a URL) is not
+    looked up: a label such as "health" on every dataset of a theme would make a query match nearly everything.
+    The JSON text CKAN made of the field (``extras_<field>``) and the objects of a repeating field are dropped
+    from the document: Solr would index their braces and keys, or the objects as one string.
 
     ``translate`` takes a list of terms and gives ``{term: [labels]}``. The labels of the terms in the extras of
-    the distributions (``res_extras_*``, which Solr copies to the free text itself) are added too.
+    the distributions (``res_extras_*``, which Solr copies to the free text itself) are added too, for the
+    distribution fields that say ``translate``.
     """
     texts: List[str] = []
+    terms: List[str] = []
     for field in _named(fields):
         name = field["field_name"]
         if schema_fields.solr_options(field).get("text") is not False:
             texts.extend(_field_texts(document, name))
+            terms.extend(_term_texts(_field_value(document, name), field))
         _drop_json_copies(document, name)
 
     skipped = {
@@ -386,21 +422,18 @@ def free_text_all(
         for field in _named(resource_fields)
         if schema_fields.solr_options(field).get("text") is False
     }
-    resource_texts = [
+    resource_terms = [
         text
-        for key, value in document.items()
-        if key.startswith(RESOURCE_EXTRAS_PREFIX) and key not in skipped
-        for text in _texts(value)
+        for field in _named(resource_fields)
+        if RESOURCE_EXTRAS_PREFIX + field["field_name"] not in skipped
+        for text in _term_texts(document.get(RESOURCE_EXTRAS_PREFIX + field["field_name"]), field)
     ]
 
-    terms = [text for text in dict.fromkeys(texts + resource_texts) if _lookupable(text)]
-    labels = translate(terms) if translate and terms else {}
+    to_look_up = [text for text in dict.fromkeys(terms + resource_terms) if _lookupable(text)]
+    labels = translate(to_look_up) if translate and to_look_up else {}
 
-    found = []
-    for text in texts:
-        found.append(text)
-        found.extend(labels.get(text, []))
-    for text in resource_texts:
+    found = list(texts)
+    for text in terms + resource_terms:
         found.extend(labels.get(text, []))
 
     existing = document.get(FREE_TEXT_FIELD) or []
