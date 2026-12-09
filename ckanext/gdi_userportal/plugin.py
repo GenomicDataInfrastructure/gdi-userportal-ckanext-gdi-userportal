@@ -924,6 +924,10 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
         return data_dict
 
     def after_dataset_show(self, context, data_dict):
+        if context.get("for_update"):
+            # package_patch reads the dataset with for_update and saves what it gets back: the fallback is for
+            # display only, so it must not reach the stored value
+            return data_dict
         schema = toolkit.h.scheming_get_dataset_schema(data_dict.get("type", "dataset"))
         return fall_back_to_available_languages(data_dict, schema)
 
