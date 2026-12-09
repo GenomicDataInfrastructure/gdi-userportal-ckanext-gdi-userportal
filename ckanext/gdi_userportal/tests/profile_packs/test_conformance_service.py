@@ -147,6 +147,42 @@ def test_a_source_whose_profile_is_not_enabled_leaves_nothing_to_check():
     assert applicable == ([], "source", "healthdcat_r8")
 
 
+def recorded(record, profile):
+    record["extras"] = [*record.get("extras", []), {"key": "metadata_profile", "value": profile}]
+    return record
+
+
+def test_a_record_is_checked_against_the_profile_recorded_on_it_not_the_one_its_source_names():
+    # the source names gdi_current now, the record was harvested as R8
+    record = recorded(dataset(source=GDI_SOURCE), "healthdcat_r8")
+
+    applicable = service.applicable_profiles(record, ["healthdcat_r8", "gdi_current"], "gdi_current", SOURCES)
+
+    assert applicable == (["healthdcat_r8"], "source", "healthdcat_r8")
+
+
+def test_a_record_that_records_a_profile_that_is_not_enabled_leaves_nothing_to_check():
+    record = recorded(dataset(source=GDI_SOURCE), "healthdcat_r8")
+
+    assert service.applicable_profiles(record, ["gdi_current"], "gdi_current", SOURCES) == ([], "source", "healthdcat_r8")
+
+
+def test_a_record_that_records_its_profile_does_not_ask_for_its_source():
+    asked = []
+    record = recorded(dataset(source=R8_SOURCE), "gdi_current")
+    config = {"ckanext.dcat.metadata_profiles": "healthdcat_r8 gdi_current"}
+
+    applicable = service.applicable_for(record, config, lambda ids: asked.append(ids) or SOURCES)
+
+    assert applicable == (["gdi_current"], "source", "gdi_current")
+    assert asked == []
+
+
+@pytest.mark.parametrize("record", [{}, {"extras": []}, {"extras": [{"key": "metadata_profile", "value": " "}]}])
+def test_a_record_without_a_recorded_profile_has_none(record):
+    assert service.recorded_profile_of(record) is None
+
+
 # --- the page indicator of a dataset ---------------------------------------------------------
 
 

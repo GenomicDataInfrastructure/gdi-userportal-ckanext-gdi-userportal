@@ -164,8 +164,44 @@ a pack without one is skipped. `gdi_current` keeps `dataset_series_multilingual.
 which only drive the previous and next links of the series extension), no publisher fields of `gdi_current`, and one
 contact page. The prune command does not look at series fields.
 
-**Fragment**: header keys (`scheming_version`, `form_languages`, ...), `dataset_fields` and `resource_fields`. Reuse a
-block with `!snippet <name>`; YAML anchors cannot span files.
+**Display keys.** Scheming passes keys it does not know through, and the display templates of this
+extension use some on a subfield: `display_group` shows the subfields with the same value together
+under that heading (the contact point of an agent: the email and URL in `gdi_current`, more in R8); `display_replaces: <subfield>` makes the
+subfield take the row of that other one when it has a value, under its `display_label` (one or more
+names per language replace the single name). A field with `repeating_once` is shown without a number,
+and nested lists (variables, tables, columns) are indented.
+
+**Hiding.** Datasets that follow a metadata profile that is not enabled are hidden (`profile_visibility.py`);
+see "Datasets of a profile that is not enabled" in `docs/metadata-profiles.md` of `gdi-userportal-ckan-docker`.
+The profile of a dataset is the one the harvester recorded on it at import, the extra `metadata_profile`
+(ckanext-dcat writes it for every dataset and series it harvests, from the `metadata_profile` of the source, else the
+main profile). A dataset without that extra, because it was harvested before it existed, follows the profile its
+source names *now*, so giving such a source a profile moves its datasets to that profile; a dataset that records one
+keeps it until the source is harvested again. A dataset no harvest source created, and one that follows the main
+profile, is never hidden. The hide covers the search (and so every count), `package_list`, `package_autocomplete`,
+`package_show`, `resource_show` and the resource views. It is a **display filter, not access control**: a call that
+skips authorisation (code, the indexer) sees everything, and so does a **sysadmin**, in the search and on the page.
+With `limit`, a page of `package_list` holds fewer names than the limit when some of its datasets are hidden.
+
+**Empty properties.** A dataset page and a distribution page list what has a value. With the option
+`ckanext.gdi_userportal.show_empty_properties = true` (the environment variable
+`CKANEXT__GDI_USERPORTAL__SHOW_EMPTY_PROPERTIES=true`) they list every property the schema defines, with
+a dash for those without a value, to see what the schema, the edit form and a harvest can hold. It is
+off by default. The generated schema holds the fields of every enabled profile, so a dataset gets a dash
+only for the fields of the profile of its harvest source (`conformance_service.empty_property_scope`, from
+the fields each pack defines); a dataset no source says anything about gets all of them, and a field with a
+value is always shown.
+
+**Language fallback.** The edit form stores an empty value for a form language left blank
+(`{"en": "Title", "nl": ""}`), and scheming and CKAN only fall back to another language when the key
+is missing. `after_dataset_show` (`languages.py`) therefore drops the empty languages of the fluent
+fields of a dataset, its resources and their nested subfields from what `package_show` returns, so a
+page in Dutch shows the English title, description, keywords, population coverage and version notes
+when there is no Dutch one. The stored value is unchanged, the edit form still offers every language,
+and an empty core field (`title`, `notes`) takes the first language that has a value.
+
+**Fragment**: header keys (`scheming_version`, `form_languages`, ...), `dataset_fields` and
+`resource_fields`. Reuse a block with `!snippet <name>`; YAML anchors cannot span files.
 
 ## Merging
 
@@ -247,9 +283,9 @@ extra in every profile (`related_resource` and `source` in `healthdcat_r8`).
 
 Resource fields of retired profiles are not pruned by this command.
 
-`--delete` leaves two things alone. A dataset of a harvest source that names a retired profile is **hidden, not
-retired** (see "Hiding"): enabling the profile again brings it back, so its extras are only reported ("Kept, not
-pruned"), whatever `GDI_METADATA_PROFILES` says at that moment. And what it deletes it records: `metadata_modified` of
+`--delete` leaves two things alone. A dataset that follows a retired profile (the one recorded on it, else its
+source's) is **hidden, not retired** (see "Hiding"): enabling the profile again brings it back, so its extras are only
+reported ("Kept, not pruned"), whatever `GDI_METADATA_PROFILES` says at that moment. And what it deletes it records: `metadata_modified` of
 the dataset is set, because the extras are part of the API output and a consumer that syncs on the modification time
 must notice. The search index is rebuilt for those datasets. What the command covers that a reharvest does not: a
 reharvest under an enabled profile also drops these extras (`package_update` replaces the whole set), but only for a

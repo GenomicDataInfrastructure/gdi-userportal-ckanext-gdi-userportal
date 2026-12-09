@@ -58,7 +58,7 @@ SERIES = "dataset_series"
 SOURCE_ID_FIELD = "harvest_source_id"
 
 # Why a record is checked against the profiles it is.
-BASIS_SOURCE = "source"  # the metadata_profile of its harvest source
+BASIS_SOURCE = "source"  # the metadata_profile recorded on it, else the one of its harvest source
 BASIS_MAIN = "main"  # its harvest source names none: the main profile
 BASIS_ENABLED = "enabled"  # no harvest source says: every enabled profile
 
@@ -91,27 +91,40 @@ def main_profile(config, enabled) -> str:
 # --- which profiles a record is checked against ------------------------------------------
 
 
-def source_id_of(record):
-    """The harvest source that created the record, from its extras, or None."""
-    value = record.get(SOURCE_ID_FIELD)
+def _extra_text(record, key):
+    """A text the record carries as a field or as an extra, or None."""
+    value = record.get(key)
     if not value:
         extras = record.get("extras")
         if isinstance(extras, Mapping):
-            value = extras.get(SOURCE_ID_FIELD)
+            value = extras.get(key)
         elif isinstance(extras, (list, tuple)):
-            value = next(
-                (e.get("value") for e in extras if isinstance(e, Mapping) and e.get("key") == SOURCE_ID_FIELD), None
-            )
+            value = next((e.get("value") for e in extras if isinstance(e, Mapping) and e.get("key") == key), None)
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def source_id_of(record):
+    """The harvest source that created the record, from its extras, or None."""
+    return _extra_text(record, SOURCE_ID_FIELD)
+
+
+def recorded_profile_of(record):
+    """The metadata profile the harvester recorded on the record when it imported it, or None."""
+    return _extra_text(record, profile_visibility.PROFILE_EXTRA)
 
 
 def applicable_profiles(record, enabled, main, source_profiles):
     """``(profiles to check the record against, basis, the profile its source names or None)``.
 
-    ``source_profiles`` is ``{source id: metadata_profile or None}`` for the harvest sources that exist. A source
-    whose profile is not enabled leaves nothing to check: its datasets are hidden, and a sysadmin who opens one
-    sees no indicator.
+    A record that carries the profile it was harvested with (``metadata_profile``) is checked against that one, as
+    ``profile_visibility`` decides which datasets are hidden. A record without it follows its source:
+    ``source_profiles`` is ``{source id: metadata_profile or None}`` for the harvest sources that exist. A profile
+    that is not enabled leaves nothing to check: the dataset is hidden, and a sysadmin who opens one sees no
+    indicator.
     """
+    recorded = recorded_profile_of(record)
+    if recorded:
+        return ([recorded] if recorded in enabled else []), BASIS_SOURCE, recorded
     source_id = source_id_of(record)
     if source_id is None or source_id not in source_profiles:
         return list(enabled), BASIS_ENABLED, None
@@ -123,7 +136,8 @@ def applicable_profiles(record, enabled, main, source_profiles):
 def applicable_for(record, config, lookup):
     enabled = enabled_profiles(config)
     source_id = source_id_of(record)
-    sources = lookup([source_id]) if lookup is not None and source_id else {}
+    # a record that carries its own profile needs no look at its source
+    sources = lookup([source_id]) if lookup is not None and source_id and not recorded_profile_of(record) else {}
     return applicable_profiles(record, enabled, main_profile(config, enabled), sources)
 
 

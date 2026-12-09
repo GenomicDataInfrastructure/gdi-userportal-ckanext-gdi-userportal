@@ -882,7 +882,10 @@ class TestBeforeDatasetSearchTemporalCoverage:
     @pytest.fixture(autouse=True)
     def no_database_harvest_sources(self):
         # these tests are about the temporal filter; the profile hiding has its own tests below
-        with patch("ckanext.gdi_userportal.profile_visibility.hidden_source_ids", return_value=[]):
+        with patch(
+            "ckanext.gdi_userportal.profile_visibility.hide_from_search",
+            side_effect=lambda search_params, *args: search_params,
+        ):
             yield
 
     def test_returns_unchanged_when_no_temporal_extras(self):
@@ -1015,18 +1018,24 @@ class TestBeforeDatasetSearchHidesProfiles:
             yield session
         prune.reset_table_cache()
 
+    RECORDED = '-(+metadata_profile:[* TO *] -metadata_profile:("gdi_current"))'
+    UNRECORDED = '-(+harvest_source_id:("src-r8") -metadata_profile:[* TO *])'
+
     @staticmethod
-    def search(db, config, params):
+    def search(db, config, params, sysadmin=False):
         from ckan import model
         from ckan.plugins import toolkit
 
-        with patch.object(model, "Session", db), patch.object(toolkit, "config", config):
+        caller = MagicMock(sysadmin=sysadmin)
+        with patch.object(model, "Session", db), patch.object(toolkit, "config", config), patch.object(
+            toolkit, "current_user", caller
+        ):
             return plugin.GdiUserPortalPlugin().before_dataset_search(params)
 
-    def test_the_sources_of_a_profile_that_is_not_enabled_are_left_out(self, db):
+    def test_the_datasets_of_a_profile_that_is_not_enabled_are_left_out(self, db):
         result = self.search(db, {"ckanext.dcat.metadata_profiles": "gdi_current"}, {"q": "*:*"})
 
-        assert result["fq_list"] == ['-harvest_source_id:("src-r8")']
+        assert result["fq_list"] == [self.RECORDED, self.UNRECORDED]
 
     def test_the_exclusion_combines_with_the_temporal_filter(self, db):
         params = {
@@ -1038,19 +1047,36 @@ class TestBeforeDatasetSearchHidesProfiles:
 
         assert result["fq_list"] == [
             "owner_org:x",
-            '-harvest_source_id:("src-r8")',
+            self.RECORDED,
+            self.UNRECORDED,
             "temporal_coverage_range:[2020-01-01T00:00:00Z TO 2021-06-15T00:00:00Z]",
         ]
 
-    def test_nothing_is_left_out_when_every_profile_of_the_sources_is_enabled(self, db):
+    def test_only_the_recorded_profiles_are_filtered_when_every_profile_of_the_sources_is_enabled(self, db):
         result = self.search(db, {"ckanext.dcat.metadata_profiles": "healthdcat_r8 gdi_current"}, {"q": "*:*"})
+
+        assert result["fq_list"] == ['-(+metadata_profile:[* TO *] -metadata_profile:("healthdcat_r8" OR "gdi_current"))']
+
+    def test_an_unset_option_leaves_out_the_datasets_of_the_other_profiles(self, db):
+        result = self.search(db, {}, {"q": "*:*"})
+
+        assert result["fq_list"] == [self.RECORDED, self.UNRECORDED]
+
+    def test_a_sysadmin_searches_every_dataset(self, db):
+        result = self.search(db, {"ckanext.dcat.metadata_profiles": "gdi_current"}, {"q": "*:*"}, sysadmin=True)
 
         assert result == {"q": "*:*"}
 
-    def test_an_unset_option_leaves_out_the_sources_of_the_other_profiles(self, db):
-        result = self.search(db, {}, {"q": "*:*"})
+    def test_a_search_outside_a_request_is_filtered(self, db):
+        from ckan import model
+        from ckan.plugins import toolkit
 
-        assert result["fq_list"] == ['-harvest_source_id:("src-r8")']
+        with patch.object(model, "Session", db), patch.object(
+            toolkit, "config", {"ckanext.dcat.metadata_profiles": "gdi_current"}
+        ), patch.object(toolkit, "current_user", None):
+            result = plugin.GdiUserPortalPlugin().before_dataset_search({"q": "*:*"})
+
+        assert result["fq_list"] == [self.RECORDED, self.UNRECORDED]
 
 
 class TestToSolrDatetime:

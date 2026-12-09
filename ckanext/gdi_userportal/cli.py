@@ -304,9 +304,10 @@ def prune(delete, yes):
     session = model.Session
     found = profile_prune.find_orphaned_extras(session, set(retired["dataset_fields"]))
     sources = profile_prune.find_sources_with_retired_profile(session, enabled)
-    # a dataset of a source that names a retired profile is hidden, not retired: it keeps its extras
+    # a dataset that follows a retired profile (the one recorded on it, else its source's) is hidden, not
+    # retired: it keeps its extras
     orphans, hidden = profile_prune.split_hidden(
-        found, profile_prune.hidden_package_ids(session, [orphan.package_id for orphan in found], sources)
+        found, profile_prune.hidden_package_ids(session, [orphan.package_id for orphan in found], sources, enabled)
     )
     for line in profile_prune.format_report(enabled, retired, orphans, sources, deleting=delete, hidden=hidden):
         click.echo(line)
