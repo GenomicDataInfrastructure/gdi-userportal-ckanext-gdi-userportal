@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from unittest.mock import patch
+
 from ckanext.gdi_userportal.languages import (
     fall_back_to_available_languages,
     without_empty_languages,
@@ -85,3 +87,27 @@ def test_missing_schema_or_odd_values_never_raise():
     assert fall_back_to_available_languages({"a": 1}, None) == {"a": 1}
     odd = {"title_translated": "not a map", "publisher": "not a list", "resources": [None]}
     assert fall_back_to_available_languages(odd, SCHEMA) == odd
+
+
+def _shown(context):
+    from ckanext.gdi_userportal.plugin import GdiUserPortalPlugin
+
+    dataset = {"type": "dataset", "title_translated": {"en": "Title", "nl": ""}, "title": ""}
+    with patch("ckanext.gdi_userportal.plugin.toolkit") as toolkit:
+        toolkit.h.scheming_get_dataset_schema.return_value = SCHEMA
+        return GdiUserPortalPlugin().after_dataset_show(context, dataset)
+
+
+def test_a_dataset_that_is_shown_falls_back_to_the_available_languages():
+    shown = _shown({})
+
+    assert shown["title_translated"] == {"en": "Title"}
+    assert shown["title"] == "Title"
+
+
+def test_a_dataset_that_is_read_for_an_update_is_returned_as_it_is_stored():
+    # package_patch saves what package_show returns: the fallback must not be written back
+    shown = _shown({"for_update": True})
+
+    assert shown["title_translated"] == {"en": "Title", "nl": ""}
+    assert shown["title"] == ""

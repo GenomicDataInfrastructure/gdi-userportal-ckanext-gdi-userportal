@@ -10,7 +10,7 @@ source, the main profile when the source names none, every enabled profile when 
 
 pkg - the dataset or dataset series.
 -#}
-{%- set indicator = h.gdi_profile_conformance(pkg) -%}
+{%- set indicator = h.gdi_profile_conformance(pkg) if h.gdi_can_see_conformance() else none -%}
 {%- if indicator and indicator.error %}
   <section class="profile-conformance mb-3" aria-label="{{ _('Metadata profile conformance') }}">
     <p class="small text-muted mb-0"><i class="fa fa-question-circle" aria-hidden="true"></i> {{ _('Conformance unavailable') }}</p>

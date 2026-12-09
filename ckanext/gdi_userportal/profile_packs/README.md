@@ -26,8 +26,32 @@ enabled, and an undeclared conflict stop the container from starting.
 `gdi_current` only, because R8 has no such property. `related_resource` and `source` reuse the key of the free extras
 that exist today, so saved values become field values in place.
 
-Enabling both packs is supported. The fields that the two packs define differently are declared with `redefines`, and
-the pack listed first decides which definition is used (see "Merging").
+Both packs can be enabled together; "Supported modes" below says what that gives and what it does not. The fields that
+the two packs define differently are declared with `redefines`, and the pack listed first decides which definition is
+used (see "Merging").
+
+### Supported modes
+
+Both packs share **one** `dataset` type and one generated schema, so a field that both define has one shape, the one
+of the pack listed first. That gives three modes that work:
+
+| Mode | `GDI_METADATA_PROFILES` | What you get |
+|---|---|---|
+| gdi_current only | `gdi_current` (also when unset) | The portal's model, unchanged. |
+| R8 only | `healthdcat_r8` | The R8 model for every dataset. Only for a deployment without `gdi_current` data: a stored `gdi_current` dataset does not validate against the R8 shapes. |
+| gdi_current first, R8 added | `gdi_current healthdcat_r8` | Existing datasets keep their shapes. R8 contributes the 9 fields only it defines (`alternative_title`, `checksum` and `has_policy` of a distribution, `custodian`, `has_structured_data`, `hdab_coordinator`, `related_resource`, `source`, `variables`). |
+
+In the third mode an R8 source is stored in the **`gdi_current` shape** for the 16 fields both packs define differently
+(on the dataset `contact`, `creator`, `publisher`, `hdab`, `in_series`, `spatial_coverage`, `qualified_attribution`,
+`qualified_relation`, `was_generated_by`, `url` and `dcat_type`; on a distribution `access_services`, `access_url`,
+`download_url`, `availability` and `rights`). A value that has no place in that shape is dropped on import, with a
+warning where the harvester knows it. So "both" does **not** give an R8 source its full R8 model, and changing the
+order of the list changes how every source is stored: after `healthdcat_r8 gdi_current` the `gdi_current` sources lose
+the subfields R8 does not have, so do not reorder a deployment that holds data.
+
+What else follows the main profile, not the profile of the source: the export (`/dataset/<id>.ttl`, `catalog.ttl`,
+the DCAT endpoints) and the series schema. A deployment that needs the full R8 model for some datasets and the
+`gdi_current` model for others needs separate dataset types; that is not built.
 
 ## What R8 changes
 
@@ -64,7 +88,7 @@ differently:
 
 The pack declares these with `redefines`. With `gdi_current` listed first, the fields keep their `gdi_current`
 subfields, and a parsed value for a subfield that is missing is dropped. A value for a subfield that holds one value
-keeps the first, with a warning, so the dataset stays valid. List `healthdcat_r8` first to get the R8 versions. The main
+keeps the first, with a warning, so the dataset stays valid. List `healthdcat_r8` first to get the R8 versions, but only in a deployment without `gdi_current` data (see "Supported modes"). The main
 profile is set apart from the order, so this does not change which mapping an export uses by default.
 
 **Multiple values.** R8 allows several values where `gdi_current` holds one. In the R8 pack these are lists: the
@@ -295,7 +319,8 @@ key of the fields in the schema, not by a list of names in the plugin (`indexing
   name of the field unless it says otherwise; a path with a dot is joined with `_`. Only what is listed is indexed: a
   geometry or a language map is not a useful filter. `derive_fields` makes the Solr field (a multi valued, stored string).
 - `text` says whether the field's values are put in the free text by the indexing. It does, unless the field says
-  `text: false` (for identifiers, links, dates and ids that mean nothing as a search word). The other ways values reach
+  `text: false` (for identifiers, links, dates and ids that mean nothing as a search word; one trap: `solr/schema.xml` copies
+  every `vocab_*` field into `text` itself, so `text: false` does not hold for a field stored as `vocab_<name>`). The other ways values reach
   the free text are listed under "What reaches the free text". The JSON text CKAN makes of a field (`extras_<field>`) and
   the objects of a repeating field are dropped from the document, so they are not indexed. A list of plain values
   (`theme`) stays under its own name, for the filters.
@@ -457,7 +482,11 @@ of that other one when it has a value, under its `display_label` (one or more na
 A field with `repeating_once` is shown without a number, and nested lists (variables, tables, columns) are indented.
 
 **Hiding.** Datasets of a harvest source whose `metadata_profile` is not enabled are hidden (`profile_visibility.py`). See
-"Datasets of a profile that is not enabled" in `docs/metadata-profiles.md` of `gdi-userportal-ckan-docker`.
+"Datasets of a profile that is not enabled" in `docs/metadata-profiles.md` of `gdi-userportal-ckan-docker`. The hide is a
+**display filter, not access control**: it covers the search, `package_show`, `resource_show` and the resource views, but
+`package_list` (a direct database query) and `package_autocomplete` (a direct Solr query) still name the datasets, and it
+follows the *current* `metadata_profile` of the source, so editing a source changes what is hidden. A sysadmin can open a
+hidden dataset by its URL but does not find it in the search.
 
 **Empty properties.** A dataset page and a distribution page list what has a value. With the option
 `ckanext.gdi_userportal.show_empty_properties = true` (the environment variable

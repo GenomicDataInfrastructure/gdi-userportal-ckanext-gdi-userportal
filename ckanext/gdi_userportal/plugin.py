@@ -452,8 +452,8 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
         )
         data_dict = indexing.keep_one_value_all(data_dict, fields)
         if labels_missing:
-            # a vocab_* field (a dynamic field of solr/schema.xml): the datasets to reindex are the ones with it
-            data_dict["vocab_labels_missing"] = ["true"]
+            # not a vocab_* name: schema.xml copies vocab_* into the free text, which would make these datasets findable by "true"
+            data_dict["labels_missing"] = ["true"]
 
         return data_dict
 
@@ -470,6 +470,10 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
         return data_dict
 
     def after_dataset_show(self, context, data_dict):
+        if context.get("for_update"):
+            # package_patch reads the dataset with for_update and saves what it gets back: the fallback is for
+            # display only, so it must not reach the stored value
+            return data_dict
         schema = toolkit.h.scheming_get_dataset_schema(data_dict.get("type", "dataset"))
         return fall_back_to_available_languages(data_dict, schema)
 
