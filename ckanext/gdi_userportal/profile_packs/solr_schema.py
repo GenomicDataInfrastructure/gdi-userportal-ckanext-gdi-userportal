@@ -37,7 +37,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 import yaml
 
 from ckanext.gdi_userportal.profile_packs.schema_fields import (
-    FLUENT_TEXT_PRESETS,
+    FLUENT_PRESET_PREFIX,
     by_name,
     flatten_paths,
     flattened_solr_fields,
@@ -151,10 +151,11 @@ def solr_settings(field: dict) -> dict:
 
 
 def _is_row_field(field: dict) -> bool:
-    """A field that holds objects: a repeating field (rows) or a text per language (a map). The indexing writes
-    the values of its subfields (``solr: {flatten}``) and the free text, never the objects, so it has no Solr
-    field of its own."""
-    return bool(subfields(field)) or field.get("preset") in FLUENT_TEXT_PRESETS
+    """A field that holds objects: a repeating field (rows) or a value per language (a map: any ckanext-fluent
+    preset, so ``fluent_text``, ``fluent_markdown``, ``fluent_core_translated`` and ``fluent_tags``). The indexing
+    writes the values of its subfields (``solr: {flatten}``) and the free text, never the objects, so it has no
+    Solr field of its own."""
+    return bool(subfields(field)) or str(field.get("preset", "")).startswith(FLUENT_PRESET_PREFIX)
 
 
 def derive_fields(dataset_fields: Iterable[dict], base: SolrSchema) -> List[dict]:

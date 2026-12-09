@@ -21,6 +21,8 @@ from typing import Dict, Iterable, Iterator, List, Mapping, Tuple
 # dataset_series_in_series and series_validator: ckanext-dataset-series keeps in_series as a list of series ids
 MULTIPLE_PRESETS = {"multiple_text", "multiple_select", "multiple_checkbox", "dataset_series_in_series"}
 MULTIPLE_VALIDATORS = {"scheming_multiple_choice", "scheming_multiple_text", "series_validator"}
+# every ckanext-fluent preset (fluent_text, fluent_markdown, fluent_core_translated, fluent_tags) stores a map by language
+FLUENT_PRESET_PREFIX = "fluent_"
 # ckanext-fluent presets that store one text per language: {"en": "...", "nl": "..."}
 FLUENT_TEXT_PRESETS = {"fluent_markdown", "fluent_text"}
 # the ckanext-fluent preset that stores a list of keywords per language: {"en": ["a"], "nl": ["b"]}

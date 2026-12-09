@@ -21,7 +21,7 @@ from conftest import PACKAGE_DIR, PACKS_DIR, load_module
 sys.path.insert(0, str(PACKAGE_DIR.parents[1]))
 
 from ckanext.gdi_userportal.profile_packs import solr_schema  # noqa: E402
-from ckanext.gdi_userportal.profile_packs.schema_fields import FLUENT_TEXT_PRESETS, flattened_solr_fields, is_multiple  # noqa: E402
+from ckanext.gdi_userportal.profile_packs.schema_fields import FLUENT_PRESET_PREFIX, flattened_solr_fields, is_multiple  # noqa: E402
 
 SCHEMA_XML = PACKAGE_DIR.parents[1] / "solr" / "schema.xml"
 PACKS = [["gdi_current"], ["healthdcat_r8"], ["gdi_current", "healthdcat_r8"], ["healthdcat_r8", "gdi_current"]]
@@ -80,7 +80,7 @@ def test_every_dataset_field_has_a_solr_field_of_its_own(generator, solr, base, 
 
     for f in fields:
         name = f["field_name"]
-        if f.get("repeating_subfields") or f.get("preset") in FLUENT_TEXT_PRESETS:
+        if f.get("repeating_subfields") or str(f.get("preset", "")).startswith(FLUENT_PRESET_PREFIX):
             continue  # objects: the indexing writes their values, see the test below
         assert name in wanted.fields or solr.matching_dynamic_field(name, wanted.dynamic_fields), name
 
@@ -91,7 +91,7 @@ def test_a_repeating_field_has_no_solr_field_of_its_own_but_the_fields_it_is_fla
     wanted = solr.wanted_schema(base, fields)
 
     for f in fields:
-        if f.get("repeating_subfields") or f.get("preset") in FLUENT_TEXT_PRESETS:
+        if f.get("repeating_subfields") or str(f.get("preset", "")).startswith(FLUENT_PRESET_PREFIX):
             assert f["field_name"] not in wanted.fields, f["field_name"]
     assert "publisher_name" in wanted.fields
 
@@ -300,6 +300,17 @@ def test_a_field_of_objects_gets_no_solr_field(solr):
     ]
 
 
+@pytest.mark.parametrize("preset", ["fluent_text", "fluent_markdown", "fluent_core_translated", "fluent_tags"])
+def test_every_fluent_preset_is_a_field_of_objects_without_a_solr_field(solr, preset):
+    """title_translated, notes_translated (fluent_core_translated) and tags_translated (fluent_tags) hold a map by
+    language that the indexing replaces; the sync must not keep a Solr field for them."""
+    base = solr.SolrSchema(dynamic_fields={"*": spec("*")}, field_types={"string"})
+
+    assert solr.derive_fields([field("x_translated", preset=preset), field("plain")], base) == [
+        {"name": "plain", "type": "string", "indexed": True, "stored": True, "multiValued": False}
+    ]
+
+
 def test_a_solr_type_that_schema_xml_does_not_define_is_reported(solr, base):
     problems = solr.check(base, [field("zz_new", solr={"type": "no_such_type"})])
 
@@ -467,12 +478,17 @@ def test_sync_without_the_flag_exits_non_zero_and_applies_nothing_for_the_type_c
     assert code == 0 and [command for command, _ in applied] == ["replace-field"]
 
 
-def _run_sync(solr, monkeypatch, tmp_path, live, *extra):
+def _sync_inputs(tmp_path):
     dataset = tmp_path / "dataset.yaml"
     dataset.write_text("dataset_fields:\n- field_name: a\n  validators: ignore_missing int_validator\n", encoding="utf-8")
     schema_xml = tmp_path / "schema.xml"
     schema_xml.write_text('<schema name="t"><fieldType name="string" class="x"/><fieldType name="long" class="x"/>'
                           '<field name="id" type="string" indexed="true" stored="true"/></schema>', encoding="utf-8")
+    return dataset, schema_xml
+
+
+def _run_sync(solr, monkeypatch, tmp_path, live, *extra):
+    dataset, schema_xml = _sync_inputs(tmp_path)
     live.field_types = {"string", "long"}
     monkeypatch.setattr(solr, "wait_for_solr", lambda url, seconds: True)
     monkeypatch.setattr(solr, "read_live_schema", lambda url: live)
@@ -493,7 +509,9 @@ def test_sync_does_not_say_the_core_is_in_sync_when_a_change_was_refused(solr, m
 
 
 def test_sync_says_the_core_has_the_wanted_schema_when_there_is_nothing_to_do(solr, monkeypatch, tmp_path, capsys):
-    live = live_schema(solr, a={**spec("a"), "type": "long", "indexed": True, "stored": False}, id=spec("id"))
+    dataset, schema_xml = _sync_inputs(tmp_path)
+    wanted = solr.wanted_schema(solr.parse_schema_xml(str(schema_xml)), solr._load_dataset_fields(str(dataset)))
+    live = solr.SolrSchema(fields={name: dict(field) for name, field in wanted.fields.items()})
 
     code = _run_sync(solr, monkeypatch, tmp_path, live)
 
