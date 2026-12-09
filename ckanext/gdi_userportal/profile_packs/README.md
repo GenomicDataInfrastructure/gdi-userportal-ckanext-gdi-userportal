@@ -347,187 +347,77 @@ is indexed under its own name when it has a value, and its text goes to the free
 
 `sync` runs from the start scripts after the generator. It compares `schema.xml` plus the derived fields with the running
 core, and applies the difference through the Solr Schema API (`add-field`, `replace-field`, dynamic and copy fields). It
-removes the fields that nothing describes any more. It never stops CKAN when Solr does not answer. A core is created once
-from the Solr image and lives in a volume, so a changed `schema.xml` or a new profile would never reach an existing core
-without it.
+never deletes a field unless `--remove-leftovers` says so, and it never stops CKAN when Solr does not answer (see the exit
+codes below). A core is created once from the Solr image and lives in a volume, so a changed `schema.xml` or a new profile
+would never reach an existing core without it.
 
 ```
-python3 -m ckanext.gdi_userportal.profile_packs.solr_schema sync --ckan-ini /srv/app/ckan.ini [--dry-run] [--keep-leftovers]
+python3 -m ckanext.gdi_userportal.profile_packs.solr_schema sync --ckan-ini /srv/app/ckan.ini [--dry-run] [--allow-replace] [--remove-leftovers]
+python3 -m ckanext.gdi_userportal.profile_packs.solr_schema reload --solr-url "$CKAN_SOLR_URL"
 ```
 
 The fields come from every schema in `scheming.dataset_schemas` of the ini (the generated `dataset.yaml` and the series
 schema, which has fields the dataset schema lacks, such as `series_order_field`), merged by field name with the first
 definition winning.
 
-**A leftover** is an explicit field of the core that is not in `schema.xml` and not made from any of those schemas: the
-fields of a retired profile, the fields of repeating fields an older version made explicit, a field that a dynamic field
-of `schema.xml` covers. The sync deletes the copy fields that name it first, then the field, then adds again a
-copy field that `schema.xml` still declares (its source is the dynamic field then). Fields Solr keeps for itself
-(`_version_`, ...) and dynamic fields are never touched. Removal needs every schema, so it only happens with `--ckan-ini`.
-With `--dataset-schema FILE` alone (repeatable), the leftovers are kept and the sync says so, because the fields of the
-other dataset types would look like leftovers. `--keep-leftovers` keeps them with `--ckan-ini` too. A field removed from
-the schema leaves its values in the old documents until `ckan search-index rebuild`.
+**Leftovers are removed on request only.** A leftover is an explicit field of the core that is not in `schema.xml` and
+not made from any schema: the fields of a retired profile, the fields of repeating fields an older version made
+explicit, a field that a dynamic field of `schema.xml` covers. `sync` never deletes one by itself, at a start or
+otherwise. `--remove-leftovers` (it needs `--ckan-ini`) does: it deletes the copy fields that name a leftover first,
+then the field, then adds again a copy field that `schema.xml` still declares (its source is the dynamic field then).
+What counts as a leftover is measured against the schemas of the ini **and the dataset fields of every pack in the
+registry**, enabled or not, so the fields of a profile that is only switched off (`alternative_title`, `source`, ...)
+are never removed. Fields Solr keeps for itself (`_version_`, ...) and dynamic fields are never touched. Run it once
+after a rollout, from an operator shell: `solr_schema sync --ckan-ini ... --remove-leftovers`. `--keep-leftovers` is
+accepted and does nothing. A field removed from the schema leaves its values in the old documents until
+`ckan search-index rebuild`.
 
-A change of `type`, `multiValued`, `indexed` or `docValues` on a field the core already has changes how
-its values are indexed. Lucene rejects updates to such a field until the core is reindexed, so `sync`
-does not apply it by default: it prints the old and new value, names the field as a problem and exits 1,
-and the other changes are still applied. `--allow-replace` applies it and prints that a full reindex
-(`ckan search-index rebuild`) is needed. Other changes (`stored`, a default, `omitNorms`) are replaced at
-once. Every replace sends the whole definition of the field from `schema.xml`, so nothing is reset.
+**One request, and again when another replica got in first.** `sync` reads the core, plans, and sends every
+command in one Schema API request. Solr applies a request all or none and reloads the core once, so a failure
+leaves the core as it was. Solr answers 400 when another replica added the same field first, and does not answer
+(or answers 5xx) while it reloads: `sync` then reads and plans again, up to 8 times, with a short random pause.
+A request that Solr refuses with nothing changed in between is not tried again. Replicas that start together, one
+after another (a rolling update) or restart therefore converge on the same schema without deleting anything, and a
+run on a core that is already right sends nothing. `--dry-run` shows the plan of one read and sends nothing.
 
-Documents indexed before a change keep their old index: reindex (`ckan search-index rebuild`) after the sync reports
-changes. A field type that the core lacks is reported, not added: recreate the core. The fields that `schema.xml` declares
-by hand (`publisher_name`, `contact_point_*`, ...) keep their own settings. A new `flatten` key needs no line in
-`schema.xml`.
+**What needs a reindex.** A change of `type`, `multiValued`, `indexed` or `docValues` on a field changes how its
+values are indexed, and Lucene rejects updates to the field until the index is cleared and the core reloaded. That
+also holds for a field the core has no definition of yet but indexes through a dynamic field now, mostly the
+catch-all `*` (a boolean `trusted_data_holder` over the string `*`). `sync` applies such a change only when no
+document in the core holds a value of the field (a core without documents, a field that was never indexed); it
+asks Solr once per such field, and reloads the core after the request. Otherwise it does not apply it: it prints the
+old and new value, names the field as a problem and exits 2, and applies the other changes. `--allow-replace`
+applies it and prints the sequence to run; other changes (`stored`, a default, `omitNorms`) are replaced at once.
+Every replace sends the whole definition of the field from `schema.xml`, so nothing is reset.
 
-### Searching
-
-CKAN searches one field, `text`: the default `qf` of `package_search` is `name^4 title^4 tags^2 groups^2 text` (CKAN's
-default). Everything a user can search for has to end up there, which is what the `text` key above decides per field.
-`schema.xml` has the field and its analyzer and does not change for it. The other fields are for filtering and facets: a
-field marked with `flatten` or kept under its own name is an exact-match string, and a list is multi valued.
-
-#### What reaches the free text
-
-Solr's `text` field gets values in three ways:
-
-1. `indexing.free_text_all`, for every dataset field of the schema that does not say `text: false`: every text of the
-   field, at any depth and in every language, including the texts of its subfields; and for each URI or code that has
-   labels in `term_translation`, the labels in every language. A dataset that has `.../authority/place/NLD_UTC` in
-   `spatial_coverage` is found by "Utrecht".
-2. The `copyField` rules of `solr/schema.xml`, which Solr applies whatever the `text` key says:
-   - `vocab_*`: every Solr field with the `vocab_` prefix, which the indexing writes for `flatten` and `all_values`
-     keys that use that prefix. These are the series of a dataset (`vocab_in_series`, `vocab_in_series_name`,
-     `vocab_in_series_title`, written by `before_dataset_index` in `plugin.py`), `vocab_qualified_attribution_role` and
-     `vocab_qualified_attribution_agent_name`, and `vocab_dcat_type` of the R8 pack.
-   - `urls` (from `url`, `ckan_url`, `download_url` and `res_url`), and CKAN's own `name`, `title`, `notes`, `tags`,
-     `groups`, `organization`, `license`, `res_name`, `res_description`, `maintainer` and `author`.
-   - `extras_*`: the extras that no schema field describes.
-   - `res_extras_*`: every extra of a distribution, with the labels of its terms (see 1). A distribution field that
-     says `text: false` is not left out here; no field of the packs says it today.
-3. `text` is copied into `text` itself.
-
-Consequences of this, as the code does it today:
-
-- `text: false` only keeps a field out of rule 1. The values the indexing writes to a `vocab_*` field reach the free text
-  anyway: the series ids, names and titles of `in_series` (which says `text: false`), and the `dcat_type` of the R8
-  pack (`all_values: vocab_dcat_type`, with `text: false`).
-- Some values are indexed twice: the roles and agent names of `qualified_attribution` (rule 1 and the `vocab_*` copies),
-  and the title and description (rule 1 for the `*_translated` fields, rule 2 for the CKAN fields). This affects
-  scoring, not which datasets match.
-
-Solr's schema is kept as it is on purpose: no schemaless mode, no managed guessing of field types. A Solr field that is
-guessed from the first value it sees is typed by accident, and the next dataset with another shape fails the import. What
-is dynamic is the part that follows the dataset schema: `solr_schema.py sync` derives the fields from the dataset schema
-at every start, and the free text from the `text` key. A new field therefore needs a field in a pack and nothing in Solr.
-
-A new translation (`ckan gdi-userportal translations migrate`) reaches the free text of a dataset when that dataset is
-reindexed, not before.
-
-## What the API shows: the `translate` and `agent` keys
-
-`package_show`, `package_search` and the other actions of the plugin show the codes of a controlled vocabulary with their
-label, and give every agent one shape. Which fields that concerns is decided by the schema, not by a list of names in the
-plugin (`logic/action/translation_utils.py`; the schema is read through `schema_access.py` and `schema_fields.py`):
-
-```yaml
-- field_name: theme
-  translate: true                          # "http://.../data-theme/HEAL" -> {name, display_name, count}
-- field_name: was_generated_by
-  repeating_subfields:
-    - field_name: type
-      translate: true                      # a subfield of a repeating field
-    - field_name: dct_type
-      translate: {label_in: label}         # the value stays, its label goes to the subfield `label`
-    - field_name: wasAssociatedWith
-      agent: true                          # an agent: its identifier is always a list
+```
+ckan search-index clear                      # search is empty from here until the rebuild ends
+python3 -m ckanext.gdi_userportal.profile_packs.solr_schema reload --solr-url "$CKAN_SOLR_URL"
+ckan search-index rebuild
 ```
 
-- `translate: true` shows the value of a field (a list: each value) as `{name, display_name, count}`, with the label in
-  the language of the request, English when there is none. A repeating field needs no mark of its own: it is walked when
-  one of its subfields has one. `translate: {label_in: <subfield>}` leaves the value and writes its label to that sibling
-  subfield, as the discovery API wants for `dct_type`.
-- `agent: true` says the field holds organisations or persons. Each of them gets an `identifier` list, an empty one when
-  it has none, whatever the way it was created. It nests: an agent can hold agents.
-- The subfields every agent has (`type`, `publisher_type`, `country`) are marked in the agent snippets, so a pack that uses
-  a snippet has them translated. `hdab_*` snippets are not marked.
-- The multilingual text fields (`fluent_markdown`, `fluent_text`: `provenance`, `version_notes`, the note of a publisher,
-  ...) and every `<field>_translated` show the text of the requested language, then English, then any language. No mark is
-  needed: they are found by their preset.
-- The API answers in English and Dutch, and in every other language of `form_languages`: what the form offers, which is
-  `GDI_METADATA_FORM_LANGUAGES`, defaulting to the `CKAN__LOCALES_OFFERED` languages. A form limited to English does not
-  take Dutch away.
-- Only `type`, the CKAN core field that is not in the schema, is named in the plugin.
+`reload` is the CoreAdmin `RELOAD` of the core the URL names, so no hand-written `curl` is needed. The clear is only
+needed for a change that needed a reindex; the rebuild alone brings datasets indexed before a change that did not.
 
-The terms that `package_show` looks up in `term_translation_show` are collected from the same marks, so a new marked
-field needs no other change.
+**Exit codes of `sync`**, for a start script:
 
-Every field of the dataset schema and of the resource schema is in the answer, also one without a value. Blank values are
-not stored, but the API shows the model the schema describes, so a client can count on every key: `[]` for a field that
-holds a list (multiple text or choice, and every field with repeating subfields, also `repeating_once`), `null` for any
-other, and the same inside the rows of a repeating field. A name that is not a field of the schema is not made up
-(`status` of a dataset, `access_rights` of a distribution). The plain `package_show` is not changed.
+| Code | Meaning | A start script should |
+|---|---|---|
+| 0 | The core has the wanted schema | go on |
+| 1 | The core could not be read or changed: Solr does not answer, refuses the request after the retries, a URL with a user name or password | warn and go on |
+| 2 | A change that needs `--allow-replace` and a reindex was refused; indexing works as it is | warn and go on |
+| 3 | Indexing breaks until it is fixed: a field that has to hold a list is single valued in the core, or the core lacks a field type | stop |
 
-The same list is available to a harvester as the action `gdi_terms_to_translate` (sysadmins, or a call without
-authorisation checks). Given a dataset as `{"package": {...}}`, it answers `{"terms": [...]}`: the values the schema
-marks. ckanext-fairdatapoint asks it, before a harvested dataset is saved, which terms to fetch the labels of, so the
-labels it stores are the ones this API sends out.
+The last line of a run is `solr-schema: summary: added=N replaced=N removed=N refused=N exit=N`, to find in the container logs.
+A field type that the core lacks is reported, not added: recreate the core from the Solr image. Fields the plugin
+builds itself while indexing stay hand-declared in `schema.xml`, and the check above keeps them in line with the plugin.
 
-## Runtime behaviour
+**Replicas.** What is safe at every start: `sync` without flags (additive, one request, retried). What an operator
+runs once: a replace (`--allow-replace`, then the sequence above). A change of the profile set is a recreate of the
+deployment, not a rolling update: replicas on different profile sets add each other's fields but never remove them.
 
-**Display keys.** Scheming passes keys it does not know through, and the display templates of this extension use some of
-them on a subfield. `display_group` shows the subfields with the same value together under that heading (the contact point
-of an agent: the email and URL in `gdi_current`, more in R8). `display_replaces: <subfield>` makes the subfield take the row
-of that other one when it has a value, under its `display_label` (one or more names per language replace the single name).
-A field with `repeating_once` is shown without a number, and nested lists (variables, tables, columns) are indented.
-
-**Hiding.** Datasets of a harvest source whose `metadata_profile` is not enabled are hidden (`profile_visibility.py`). See
-"Datasets of a profile that is not enabled" in `docs/metadata-profiles.md` of `gdi-userportal-ckan-docker`. The hide is a
-**display filter, not access control**: it covers the search, `package_show`, `resource_show` and the resource views, but
-`package_list` (a direct database query) and `package_autocomplete` (a direct Solr query) still name the datasets, and it
-follows the *current* `metadata_profile` of the source, so editing a source changes what is hidden. A sysadmin can open a
-hidden dataset by its URL but does not find it in the search.
-
-**Empty properties.** A dataset page and a distribution page list what has a value. With the option
-`ckanext.gdi_userportal.show_empty_properties = true` (the environment variable
-`CKANEXT__GDI_USERPORTAL__SHOW_EMPTY_PROPERTIES=true`) they list every property the schema defines, with a dash for those
-without a value, to see what the schema, the edit form and a harvest can hold. It is off by default. The generated schema
-holds the fields of every enabled profile, so a dataset gets a dash only for the fields of the profile of its harvest
-source (`conformance_service.empty_property_scope`, from the fields each pack defines). A dataset no source says anything
-about gets all of them, and a field with a value is always shown.
-
-**Language fallback.** The edit form stores an empty value for a form language left blank (`{"en": "Title", "nl": ""}`),
-and scheming and CKAN only fall back to another language when the key is missing. `after_dataset_show` (`languages.py`)
-therefore drops the empty languages of the fluent fields of a dataset, its resources and their nested subfields from what
-`package_show` returns. A page in Dutch then shows the English title, description, keywords, population coverage and
-version notes when there is no Dutch one. The stored value is unchanged, the edit form still offers every language, and an
-empty core field (`title`, `notes`) takes the first language that has a value.
-
-## Empty values are not saved
-
-The edit form posts an input for every language and subfield, and the RDF profiles fill every form language with an empty
-text. Without a rule, a dataset would be stored with `{"en": "", "nl": ""}`, `[]` and `""` as extras. The save path
-(`blank_values.py`, `logic/action/blank_values.py`) removes them:
-
-- `package_create` and `package_update` are chained, so the form, the API, `package_patch` (it hands the merged dataset to
-  `package_update`: a field set to `""` is dropped and so cleared) and every harvester go through it. The fields of the
-  dataset schema (and of its resource fields) that end up as extras are looked at. The columns CKAN has itself (`title`,
-  `notes`, `url`, ...) are not.
-- A value is empty when it holds no text, item or language at any depth, as a list of rows that are all empty is. A flat
-  map loses its empty languages (`{"en": "Title", "nl": ""}` is saved as `{"en": "Title"}`), and a list of texts loses its
-  empty items. `0` and `false` are values.
-- **A row of a repeating field is never changed from the inside.** The validation of nested subfields (a qualified
-  attribution with an agent) fails for a row that lacks a key it had, and the dataset can then not be indexed. Such a field
-  is saved as it came, or not at all when every row is empty.
-- A required field that is empty is still reported by the validation, as missing. The code that reads a dataset has to cope
-  with a field that is not there. The harvesters pad every form language on purpose, and that stays.
-- If dropping fails for any reason, the dataset is saved as it came. A save is never stopped by this.
-
-`ckan gdi-userportal clean-blank-values` does the same for what is already stored. It is a dry run that lists what would be
-removed or rewritten. With `--apply` (asks for confirmation unless `--yes`) it removes the values and reindexes the
-datasets. It looks at the active rows of `package_extra` and the extras of the active resources, of every dataset (a deleted
-dataset included; its reindex only removes it from the index). Take a database backup
-first.
+The fields that `schema.xml` declares by hand (`publisher_name`, `contact_point_*`, ...) keep their own settings. A new
+`flatten` key needs no line in `schema.xml`.
 
 ## Running it
 
