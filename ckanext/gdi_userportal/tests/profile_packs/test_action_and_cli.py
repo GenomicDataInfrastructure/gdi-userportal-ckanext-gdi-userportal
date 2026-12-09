@@ -127,11 +127,11 @@ def fresh_table_cache():
 def db():
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE package (id TEXT PRIMARY KEY, name TEXT, type TEXT, state TEXT, private BOOLEAN)"))
+        connection.execute(text("CREATE TABLE package (id TEXT PRIMARY KEY, name TEXT, type TEXT, state TEXT, private BOOLEAN, metadata_modified TEXT)"))
         connection.execute(
             text("CREATE TABLE package_extra (id TEXT PRIMARY KEY, key TEXT, value TEXT, state TEXT, package_id TEXT)")
         )
-        connection.execute(text("INSERT INTO package VALUES ('p1', 'ds-one', 'dataset', 'active', 0)"))
+        connection.execute(text("INSERT INTO package VALUES ('p1', 'ds-one', 'dataset', 'active', 0, '2026-01-01 00:00:00')"))
         for index, key in enumerate(["custodian", "has_structured_data", "related_resource", "guid"]):
             connection.execute(
                 text("INSERT INTO package_extra VALUES (:id, :key, 'v', 'active', 'p1')"), {"id": f"e{index}", "key": key}
@@ -255,3 +255,49 @@ def test_prune_refuses_an_unknown_enabled_profile(db):
     assert result.exit_code == 1
     assert "unknown metadata profile 'nope'" in result.output
     assert len(keys(db)) == 4
+
+
+def modified(db, package_id):
+    return db.execute(text("SELECT metadata_modified FROM package WHERE id = :id"), {"id": package_id}).scalar()
+
+
+def test_a_delete_sets_metadata_modified_of_the_dataset(db):
+    prune(db, ["--delete", "--yes"])
+
+    assert modified(db, "p1") != "2026-01-01 00:00:00"
+
+
+def hide_the_dataset(db, profile="healthdcat_r8"):
+    """p1 was harvested by a source that names a profile this deployment does not enable."""
+    import json
+
+    db.execute(text("CREATE TABLE harvest_source (id TEXT PRIMARY KEY, title TEXT, active BOOLEAN, config TEXT)"))
+    db.execute(
+        text("CREATE TABLE harvest_object (id TEXT, package_id TEXT, harvest_source_id TEXT, current BOOLEAN, import_finished TEXT, gathered TEXT)")
+    )
+    db.execute(text("INSERT INTO harvest_source VALUES ('s1', 'Oslo', 1, :c)"), {"c": json.dumps({"metadata_profile": profile})})
+    db.execute(text("INSERT INTO harvest_object VALUES ('o1', 'p1', 's1', 1, '2026-01-01', '2026-01-01')"))
+    db.commit()
+
+
+def test_a_hidden_dataset_keeps_its_extras_and_is_reported_as_kept(db):
+    hide_the_dataset(db)
+
+    result, rebuild = prune(db, ["--delete", "--yes"])
+
+    assert result.exit_code == 0
+    assert "Kept, not pruned: 2 extra(s) on 1 hidden dataset(s)" in result.output
+    assert "Orphaned extras: 0 on 0 dataset(s)" in result.output
+    assert "Deleted" not in result.output
+    assert keys(db) == ["custodian", "guid", "has_structured_data", "related_resource"]
+    assert modified(db, "p1") == "2026-01-01 00:00:00"
+    rebuild.assert_not_called()
+
+
+def test_a_dataset_whose_source_names_an_enabled_profile_is_pruned(db):
+    hide_the_dataset(db, profile="gdi_current")
+
+    result, _ = prune(db, ["--delete", "--yes"])
+
+    assert "Kept, not pruned" not in result.output
+    assert keys(db) == ["guid", "related_resource"]
