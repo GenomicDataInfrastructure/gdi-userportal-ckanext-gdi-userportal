@@ -56,6 +56,7 @@ def fresh_table_cache():
 def db():
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE package_extra (package_id TEXT, key TEXT, value TEXT, state TEXT)"))
         connection.execute(text("CREATE TABLE harvest_source (id TEXT, title TEXT, active BOOLEAN, config TEXT)"))
         connection.execute(
             text(
@@ -75,6 +76,14 @@ def db():
             connection.execute(
                 text("INSERT INTO harvest_object VALUES (:p, :s, 1, '2026-02', '2026-02-01')"),
                 {"p": package_id, "s": source_id},
+            )
+        # a dataset under the GDI source that records the R8 profile, and one under the R8 source that records GDI
+        for package_id, source_id, profile in (("pkg-recorded-r8", GDI_SOURCE, "healthdcat_r8"), ("pkg-recorded-gdi", R8_SOURCE, "gdi_current")):
+            connection.execute(
+                text("INSERT INTO harvest_object VALUES (:p, :s, 1, '2026-02', '2026-02-01')"), {"p": package_id, "s": source_id}
+            )
+            connection.execute(
+                text("INSERT INTO package_extra VALUES (:p, 'metadata_profile', :v, 'active')"), {"p": package_id, "v": profile}
             )
     with Session(engine) as session:
         yield session
@@ -98,7 +107,7 @@ def anonymous(db):
         package_class.get.side_effect = lambda reference: package(reference) if reference.startswith("pkg-") else None
         yield package_class
     rows = db.execute(text("SELECT COUNT(*) FROM harvest_object")).scalar()
-    assert rows == 2
+    assert rows == 4
 
 
 def test_a_sysadmin_sees_a_dataset_of_a_hidden_profile(db):
@@ -109,6 +118,15 @@ def test_a_sysadmin_sees_a_dataset_of_a_hidden_profile(db):
         result = package_show(check, {"user": "admin", "package": package("pkg-r8")}, {"id": "pkg-r8"})
 
     assert result == {"success": True}
+    check.assert_called_once()
+
+
+def test_the_recorded_profile_of_a_dataset_decides_and_not_its_source(anonymous):
+    with pytest.raises(toolkit.ObjectNotFound):
+        package_show(next_auth(), {"user": ""}, {"id": "pkg-recorded-r8"})
+
+    check = next_auth()
+    assert package_show(check, {"user": ""}, {"id": "pkg-recorded-gdi"}) == {"success": True}
     check.assert_called_once()
 
 

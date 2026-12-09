@@ -9,7 +9,7 @@
 
 import json
 
-from ckan import model
+from ckan import authz, model
 from ckan.plugins import toolkit
 from ckanext.gdi_userportal import conformance_service, profile_visibility
 from ckanext.gdi_userportal.logic.action.translation_utils import (
@@ -442,3 +442,54 @@ def _normalize_help_text(value: str | None) -> str:
         return ""
 
     return " ".join(value.split())
+
+
+# package_autocomplete asks for this many more names than the caller wants, at most, to make up for the hidden ones
+AUTOCOMPLETE_OVERFETCH = 1000
+AUTOCOMPLETE_DEFAULT_LIMIT = 10
+
+
+def _names_hidden_from(context) -> set:
+    """The datasets this caller must not be told about: none for a sysadmin, nor for code that skips authorisation."""
+    if context.get("ignore_auth") or authz.is_sysadmin(context.get("user")):
+        return set()
+    return profile_visibility.hidden_package_names(
+        model.Session, profile_visibility.configured_profiles(toolkit.config)
+    )
+
+
+@toolkit.chained_action
+@toolkit.side_effect_free
+def package_list(original_action, context, data_dict):
+    """``package_list`` without the datasets of a metadata profile that is not enabled (see profile_visibility).
+
+    CKAN builds this list with a SQL query and no search, so the search hook does not apply. With ``limit`` a page
+    can hold fewer names than the limit when some of its datasets are hidden.
+    """
+    names = original_action(context, data_dict)
+    hidden = _names_hidden_from(context)
+    if not hidden:
+        return names
+    return [name for name in names if name not in hidden]
+
+
+@toolkit.chained_action
+@toolkit.side_effect_free
+def package_autocomplete(original_action, context, data_dict):
+    """``package_autocomplete`` without the datasets of a metadata profile that is not enabled.
+
+    CKAN runs this query without ``package_search``, so the search hook does not apply: the names and titles of
+    hidden datasets would be suggested. It asks for more than the caller wants and drops the hidden ones, so the
+    caller still gets up to ``limit`` suggestions.
+    """
+    hidden = _names_hidden_from(context)
+    if not hidden:
+        return original_action(context, data_dict)
+    try:
+        limit = int(data_dict.get("limit", AUTOCOMPLETE_DEFAULT_LIMIT))
+    except (TypeError, ValueError):
+        limit = AUTOCOMPLETE_DEFAULT_LIMIT
+    fetched = original_action(
+        context, {**data_dict, "limit": limit + min(len(hidden), AUTOCOMPLETE_OVERFETCH)}
+    )
+    return [suggestion for suggestion in fetched if suggestion.get("name") not in hidden][:limit]

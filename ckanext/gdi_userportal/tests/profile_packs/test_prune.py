@@ -381,3 +381,39 @@ def test_the_report_keeps_the_hidden_datasets_apart_and_says_why(prune, session,
     assert "current-one (cur)" in text_.split("Kept, not pruned")[0]
     assert "hidden-one" not in text_.split("Kept, not pruned")[0]
 
+
+
+# --- the profile recorded on a dataset ------------------------------------------------
+
+
+def test_a_dataset_that_records_a_retired_profile_is_hidden_and_keeps_its_extras(prune, session, sources, objects):
+    sources("s-cur", "Current FDP", CURRENT_SOURCE)
+    # the source is enabled, the dataset was harvested under a profile that is not
+    add_package(session, "rec", "recorded", extras={"custodian": "x", "metadata_profile": "healthdcat_r8"})
+    objects("o1", "rec", "s-cur")
+    found = prune.find_orphaned_extras(session, RETIRED)
+    retired_sources = prune.find_sources_with_retired_profile(session, ["gdi_current"])
+
+    hidden = prune.hidden_package_ids(session, ["rec"], retired_sources, ["gdi_current"])
+
+    assert hidden == {"rec"}
+    to_prune, kept = prune.split_hidden(found, hidden)
+    assert to_prune == [] and [o.name for o in kept] == ["recorded"]
+
+
+def test_a_recorded_profile_that_is_enabled_wins_over_a_source_of_a_retired_profile(prune, session, sources, objects):
+    sources("s-r8", "Oslo", R8_SOURCE)
+    add_package(session, "rec", "recorded", extras={"custodian": "x", "metadata_profile": "gdi_current"})
+    objects("o1", "rec", "s-r8")
+    retired_sources = prune.find_sources_with_retired_profile(session, ["gdi_current"])
+
+    assert prune.hidden_package_ids(session, ["rec"], retired_sources, ["gdi_current"]) == set()
+
+
+def test_a_dataset_without_a_record_still_follows_its_source(prune, session, sources, objects):
+    sources("s-r8", "Oslo", R8_SOURCE)
+    add_package(session, "old", "legacy", extras={"custodian": "x"})
+    objects("o1", "old", "s-r8")
+    retired_sources = prune.find_sources_with_retired_profile(session, ["gdi_current"])
+
+    assert prune.hidden_package_ids(session, ["old"], retired_sources, ["gdi_current"]) == {"old"}
