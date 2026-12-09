@@ -103,8 +103,9 @@ Consumers that read one value of each (the Discovery Service) have to handle lis
 serves them; see "Known limits" in `docs/metadata-profiles.md` of `gdi-userportal-ckan-docker`.
 
 The identifier stays single-valued. The RDF profile of `healthdcat_r8` (in ckanext-dcat) keeps the first value and logs
-a warning when it drops others. The Solr fields of `url` and `dcat_type` hold one value each: `multiple: false` in the
-`solr` key, see "Solr schema".
+a warning when it drops others. The Solr field of `url` holds one value (`multiple: false` in the `solr` key, because CKAN
+defines `url` as one value); the Solr field of `dcat_type` is multi valued in every profile, so its filter does not change with
+the mode. See "Solr schema".
 
 The R8 variants of the agent snippets and of `access_services` are copies. The tests in `test_healthdcat_r8_pack.py`
 check that each equals the `gdi_current` one plus what R8 adds and minus what it leaves out.
@@ -163,8 +164,44 @@ a pack without one is skipped. `gdi_current` keeps `dataset_series_multilingual.
 which only drive the previous and next links of the series extension), no publisher fields of `gdi_current`, and one
 contact page. The prune command does not look at series fields.
 
-**Fragment**: header keys (`scheming_version`, `form_languages`, ...), `dataset_fields` and `resource_fields`. Reuse a
-block with `!snippet <name>`; YAML anchors cannot span files.
+**Display keys.** Scheming passes keys it does not know through, and the display templates of this
+extension use some on a subfield: `display_group` shows the subfields with the same value together
+under that heading (the contact point of an agent: the email and URL in `gdi_current`, more in R8); `display_replaces: <subfield>` makes the
+subfield take the row of that other one when it has a value, under its `display_label` (one or more
+names per language replace the single name). A field with `repeating_once` is shown without a number,
+and nested lists (variables, tables, columns) are indented.
+
+**Hiding.** Datasets that follow a metadata profile that is not enabled are hidden (`profile_visibility.py`);
+see "Datasets of a profile that is not enabled" in `docs/metadata-profiles.md` of `gdi-userportal-ckan-docker`.
+The profile of a dataset is the one the harvester recorded on it at import, the extra `metadata_profile`
+(ckanext-dcat writes it for every dataset and series it harvests, from the `metadata_profile` of the source, else the
+main profile). A dataset without that extra, because it was harvested before it existed, follows the profile its
+source names *now*, so giving such a source a profile moves its datasets to that profile; a dataset that records one
+keeps it until the source is harvested again. A dataset no harvest source created, and one that follows the main
+profile, is never hidden. The hide covers the search (and so every count), `package_list`, `package_autocomplete`,
+`package_show`, `resource_show` and the resource views. It is a **display filter, not access control**: a call that
+skips authorisation (code, the indexer) sees everything, and so does a **sysadmin**, in the search and on the page.
+With `limit`, a page of `package_list` holds fewer names than the limit when some of its datasets are hidden.
+
+**Empty properties.** A dataset page and a distribution page list what has a value. With the option
+`ckanext.gdi_userportal.show_empty_properties = true` (the environment variable
+`CKANEXT__GDI_USERPORTAL__SHOW_EMPTY_PROPERTIES=true`) they list every property the schema defines, with
+a dash for those without a value, to see what the schema, the edit form and a harvest can hold. It is
+off by default. The generated schema holds the fields of every enabled profile, so a dataset gets a dash
+only for the fields of the profile of its harvest source (`conformance_service.empty_property_scope`, from
+the fields each pack defines); a dataset no source says anything about gets all of them, and a field with a
+value is always shown.
+
+**Language fallback.** The edit form stores an empty value for a form language left blank
+(`{"en": "Title", "nl": ""}`), and scheming and CKAN only fall back to another language when the key
+is missing. `after_dataset_show` (`languages.py`) therefore drops the empty languages of the fluent
+fields of a dataset, its resources and their nested subfields from what `package_show` returns, so a
+page in Dutch shows the English title, description, keywords, population coverage and version notes
+when there is no Dutch one. The stored value is unchanged, the edit form still offers every language,
+and an empty core field (`title`, `notes`) takes the first language that has a value.
+
+**Fragment**: header keys (`scheming_version`, `form_languages`, ...), `dataset_fields` and
+`resource_fields`. Reuse a block with `!snippet <name>`; YAML anchors cannot span files.
 
 ## Merging
 
@@ -246,9 +283,9 @@ extra in every profile (`related_resource` and `source` in `healthdcat_r8`).
 
 Resource fields of retired profiles are not pruned by this command.
 
-`--delete` leaves two things alone. A dataset of a harvest source that names a retired profile is **hidden, not
-retired** (see "Hiding"): enabling the profile again brings it back, so its extras are only reported ("Kept, not
-pruned"), whatever `GDI_METADATA_PROFILES` says at that moment. And what it deletes it records: `metadata_modified` of
+`--delete` leaves two things alone. A dataset that follows a retired profile (the one recorded on it, else its
+source's) is **hidden, not retired** (see "Hiding"): enabling the profile again brings it back, so its extras are only
+reported ("Kept, not pruned"), whatever `GDI_METADATA_PROFILES` says at that moment. And what it deletes it records: `metadata_modified` of
 the dataset is set, because the extras are part of the API output and a consumer that syncs on the modification time
 must notice. The search index is rebuilt for those datasets. What the command covers that a reharvest does not: a
 reharvest under an enabled profile also drops these extras (`package_update` replaces the whole set), but only for a
@@ -319,8 +356,8 @@ key of the fields in the schema, not by a list of names in the plugin (`indexing
   solr: {prefix: vocab_qualified_attribution, flatten: [role, agent.name]}   # a dot reaches into a subfield
 - field_name: in_series
   solr: {text: false}                     # not searched as free text (ids); every other field is
-- field_name: dcat_type
-  solr: {multiple: false, all_values: vocab_dcat_type}   # the first value, and all of them
+- field_name: url
+  solr: {multiple: false}                 # the first value; for a field CKAN itself defines as one value
 - field_name: theme
   solr: {canonical_prefix: "http://publications.europa.eu/resource/authority/data-theme/"}
 ```
@@ -330,16 +367,21 @@ key of the fields in the schema, not by a list of names in the plugin (`indexing
   geometry or a language map is not a useful filter. `derive_fields` makes the Solr field (a multi valued, stored string).
 - `text` says whether the field's values are put in the free text by the indexing. It does, unless the field says
   `text: false` (for identifiers, links, dates and ids that mean nothing as a search word; one trap: `solr/schema.xml` copies
-  every `vocab_*` field into `text` itself, so `text: false` does not hold for a field stored as `vocab_<name>`). The other ways values reach
-  the free text are listed under "What reaches the free text". The JSON text CKAN makes of a field (`extras_<field>`) and
+  every `vocab_*` field into `text` itself, so `text: false` does not hold for a field stored as `vocab_<name>`). The labels of a
+  term in every language (CKAN's `term_translation`) are added only for the values of a field that says `translate`, and of the
+  subfields that do (also for the `translate` fields of a distribution): a theme, a language, a place. A field without that mark
+  (an identifier, an e-mail address, a date, a URL, a description) is searched by its own text and never looked up, so a free-text
+  query such as "health" matches the datasets that are about health, not everything with a code that has a label. After a
+  migration that changes labels, rebuild the index. The JSON text CKAN makes of a field (`extras_<field>`) and
   the objects of a repeating field are dropped from the document, so they are not indexed. A list of plain values
   (`theme`) stays under its own name, for the filters.
 - `decode` is set on a list field to keep its JSON text as it is. Without it, a field that holds a list and has no
   repeating subfields gets its JSON text decoded to a list. Use `decode: false` for a field that another plugin reads
   as text while indexing: this plugin runs before ckanext-dataset-series, which does `json.loads` on `in_series`.
 - `multiple: false` (with the `type`, `index` and `store` keys of the section above) says the Solr field holds one value
-  although the scheming field is a list, as for the landing page and the type of `healthdcat_r8`. The first value is
-  kept, and `all_values` names a second Solr field that gets all of them.
+  although the scheming field is a list, as for the landing page of `healthdcat_r8` (`url` is a CKAN core field). The first
+  value is kept. `multiple: true` says the opposite for a field that is one value in a profile and a list in another, so
+  that its Solr field is the same in every profile (`dcat_type`).
 - `canonical_prefix` is the URI prefix a field is indexed with: a value that starts with the same prefix in the other
   scheme (`https://publications.europa.eu/...` for the `http` one above) is indexed with the prefix given, and doubles
   go. So one theme is one filter value, whichever form a source used. Other values are not touched.

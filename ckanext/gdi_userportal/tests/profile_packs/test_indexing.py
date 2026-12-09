@@ -346,29 +346,29 @@ def test_a_repeating_field_that_only_has_its_extras_copy_gets_its_value_from_the
 
 
 def single(**solr):
-    return multiple("dcat_type", solr={"multiple": False, **solr})
+    return multiple("url", solr={"multiple": False, **solr})
 
 
-def test_the_first_value_is_kept_and_all_of_them_go_to_the_second_field():
-    document = {"dcat_type": ["a", "b", "a"]}
+def test_the_first_value_is_kept():
+    result = indexing.keep_one_value({"url": ["a", "b", "a"]}, single())
 
-    result = indexing.keep_one_value(document, single(all_values="vocab_dcat_type"))
-
-    assert result["dcat_type"] == "a"
-    assert result["vocab_dcat_type"] == ["a", "b"]
+    assert result == {"url": "a"}
 
 
 def test_a_json_list_is_read_and_a_single_value_is_left_alone():
-    assert indexing.keep_one_value({"dcat_type": '["a", "b"]'}, single())["dcat_type"] == "a"
-    assert indexing.keep_one_value({"dcat_type": "a"}, single()) == {"dcat_type": "a"}
+    assert indexing.keep_one_value({"url": '["a", "b"]'}, single())["url"] == "a"
+    assert indexing.keep_one_value({"url": "a"}, single()) == {"url": "a"}
 
 
 def test_an_empty_list_leaves_no_value():
-    assert indexing.keep_one_value({"dcat_type": []}, single(all_values="vocab_dcat_type")) == {}
+    assert indexing.keep_one_value({"url": []}, single()) == {}
 
 
 def test_a_field_that_is_not_marked_single_valued_keeps_its_list():
     assert indexing.keep_one_value({"dcat_type": ["a", "b"]}, multiple("dcat_type")) == {"dcat_type": ["a", "b"]}
+    assert indexing.keep_one_value({"dcat_type": ["a", "b"]}, multiple("dcat_type", solr={"multiple": True})) == {
+        "dcat_type": ["a", "b"]
+    }
 
 
 # -- the whole schema ------------------------------------------------------------------------------
@@ -390,6 +390,13 @@ def test_every_field_of_the_schema_is_looked_at_and_nameless_ones_are_skipped():
 UTRECHT = "http://publications.europa.eu/resource/authority/place/NLD_UTC"
 
 
+# a repeating field whose ``uri`` subfield says ``translate``: its values name terms that have labels
+SPATIAL = {
+    "field_name": "spatial_coverage",
+    "repeating_subfields": [{"field_name": "uri", "translate": True}, {"field_name": "text"}],
+}
+
+
 def labels(terms):
     known = {UTRECHT: ["Utrecht", "Utrecht (stad)"]}
     return {term: known[term] for term in terms if term in known}
@@ -398,7 +405,7 @@ def labels(terms):
 def test_the_label_of_a_uri_in_a_property_is_searchable():
     document = {"spatial_coverage": [{"uri": UTRECHT, "text": ""}], "title": "x"}
 
-    indexing.free_text_all(document, [field("spatial_coverage", "uri", "text")], translate=labels)
+    indexing.free_text_all(document, [SPATIAL], translate=labels)
 
     assert document["text"] == [UTRECHT, "Utrecht", "Utrecht (stad)"]
 
@@ -448,7 +455,7 @@ def test_a_plain_list_stays_under_its_own_name_for_the_filters():
 def test_the_labels_of_the_terms_in_the_distributions_are_added():
     document = {"res_extras_spatial": ['["%s"]' % UTRECHT, "[]"]}
 
-    indexing.free_text_all(document, [], translate=labels)
+    indexing.free_text_all(document, [], translate=labels, resource_fields=[{"field_name": "spatial", "translate": True}])
 
     assert document["text"] == ["Utrecht", "Utrecht (stad)"]  # the values themselves are copied by Solr
 
@@ -469,9 +476,81 @@ def test_only_a_term_is_looked_up_not_a_sentence():
         return {}
 
     document = {"notes": "A long description with spaces", "theme": ["http://x.org/t"], "code": "C0009"}
-    indexing.free_text_all(document, [{"field_name": "notes"}, multiple("theme"), {"field_name": "code"}], translate=translate)
+    fields = [
+        {"field_name": "notes", "translate": True},
+        multiple("theme", translate=True),
+        {"field_name": "code", "translate": True},
+    ]
+    indexing.free_text_all(document, fields, translate=translate)
 
     assert set(asked) == {"http://x.org/t", "C0009"}
+
+
+def test_a_field_that_does_not_say_translate_is_searched_but_never_looked_up():
+    asked = []
+
+    def translate(terms):
+        asked.extend(terms)
+        return {}
+
+    document = {
+        "identifier": "C0009",
+        "contact_email": "a@b.nl",
+        "issued": "2026-01-01",
+        "theme": ["http://x.org/t"],
+        "spatial_coverage": [{"uri": UTRECHT, "text": "Domplein"}],
+    }
+    fields = [
+        {"field_name": "identifier"},
+        {"field_name": "contact_email"},
+        {"field_name": "issued"},
+        multiple("theme", translate=True),
+        SPATIAL,
+    ]
+    indexing.free_text_all(document, fields, translate=translate)
+
+    assert asked == ["http://x.org/t", UTRECHT]  # the theme, and the subfield of the location that says translate
+    assert {"C0009", "a@b.nl", "2026-01-01", "Domplein"} <= set(document["text"])  # still found by their own text
+
+
+def test_the_labels_of_a_term_are_only_added_where_the_field_says_translate():
+    labelled = lambda terms: {term: ["label of " + term] for term in terms}  # noqa: E731
+    document = {"keyword": ["flu"], "theme": ["HEAL"]}
+
+    indexing.free_text_all(document, [multiple("keyword"), multiple("theme", translate=True)], translate=labelled)
+
+    assert document["text"] == ["flu", "HEAL", "label of HEAL"]  # the keyword is found by itself, not by a label
+
+
+def test_a_translate_label_in_form_marks_a_field_too():
+    document = {"activity_type": ["http://x.org/a"]}
+
+    indexing.free_text_all(
+        document, [multiple("activity_type", translate={"label_in": "activity_type_label"})], translate=labels
+    )
+
+    assert document["text"] == ["http://x.org/a"]
+    asked = []
+    indexing.free_text_all(
+        {"activity_type": ["http://x.org/a"]},
+        [multiple("activity_type", translate={"label_in": "activity_type_label"})],
+        translate=lambda terms: asked.extend(terms) or {},
+    )
+    assert asked == ["http://x.org/a"]
+
+
+def test_a_distribution_field_that_does_not_say_translate_is_not_looked_up():
+    asked = []
+    document = {"res_extras_spatial": ['["%s"]' % UTRECHT], "res_extras_conforms_to": ['["http://x.org/spec"]']}
+
+    indexing.free_text_all(
+        document,
+        [],
+        translate=lambda terms: asked.extend(terms) or {},
+        resource_fields=[{"field_name": "spatial"}, {"field_name": "conforms_to", "translate": True}],
+    )
+
+    assert asked == ["http://x.org/spec"]
 
 
 def test_what_is_in_the_free_text_already_stays():
@@ -582,9 +661,9 @@ def test_a_collected_path_keeps_zero_and_false(value):
 
 
 def test_keep_one_value_keeps_zero_as_the_first_value_instead_of_the_next_one():
-    assert indexing.keep_one_value({"dcat_type": [0, "a"]}, single())["dcat_type"] == "0"
-    assert indexing.keep_one_value({"dcat_type": [False]}, single())["dcat_type"] == "False"
-    assert indexing.keep_one_value({"dcat_type": ["", "a"]}, single())["dcat_type"] == "a"
+    assert indexing.keep_one_value({"url": [0, "a"]}, single())["url"] == "0"
+    assert indexing.keep_one_value({"url": [False]}, single())["url"] == "False"
+    assert indexing.keep_one_value({"url": ["", "a"]}, single())["url"] == "a"
 
 
 # -- a text that starts like a list but is not JSON ----------------------------------------------------

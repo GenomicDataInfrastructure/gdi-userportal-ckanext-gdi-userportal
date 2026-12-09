@@ -304,9 +304,10 @@ def prune(delete, yes):
     session = model.Session
     found = profile_prune.find_orphaned_extras(session, set(retired["dataset_fields"]))
     sources = profile_prune.find_sources_with_retired_profile(session, enabled)
-    # a dataset of a source that names a retired profile is hidden, not retired: it keeps its extras
+    # a dataset that follows a retired profile (the one recorded on it, else its source's) is hidden, not
+    # retired: it keeps its extras
     orphans, hidden = profile_prune.split_hidden(
-        found, profile_prune.hidden_package_ids(session, [orphan.package_id for orphan in found], sources)
+        found, profile_prune.hidden_package_ids(session, [orphan.package_id for orphan in found], sources, enabled)
     )
     for line in profile_prune.format_report(enabled, retired, orphans, sources, deleting=delete, hidden=hidden):
         click.echo(line)
@@ -372,15 +373,18 @@ def conformance(profile, as_json):
 
 
 @gdi_userportal.command("clean-blank-values")
-@click.option("--apply", "apply", is_flag=True, help="Remove the empty values. Without it nothing is changed.")
+@click.option("--apply", "apply", is_flag=True, help="Save the datasets again without the empty values. Without it nothing is changed.")
 @click.option("--yes", "-y", is_flag=True, help="With --apply: do not ask for confirmation")
 def clean_blank_values(apply, yes):
-    """List the empty values stored with datasets and resources, and with --apply remove them.
+    """List the empty values stored with active datasets and resources, and with --apply remove them.
 
-    Empty values are removed when a dataset is saved (blank_values.py). This cleans up the ones already stored:
-    an extra that is
-    empty (``""``, ``[]``, ``{"en": "", "nl": ""}``) is removed, one with empty parts is rewritten without
-    them. Only the fields of the dataset schema are looked at. A dry run unless --apply is given.
+    Empty values are left out when a dataset is saved (blank_values.py). This cleans up the ones already stored:
+    an extra that is empty (``""``, ``[]``, ``{"en": "", "nl": ""}``) is removed, one with empty parts is rewritten
+    without them. Only the fields of the dataset schema are looked at. A dry run unless --apply is given.
+
+    --apply saves each affected dataset again through the ``package_patch`` action, as an edit would: it is
+    validated, recorded in the activity stream, gets a new modification time and is reindexed. A dataset whose stored
+    data no longer validates is reported and left as it is.
     """
     import ckan.model as model
     from ckanext.gdi_userportal import blank_values_cleanup, schema_access
@@ -401,42 +405,48 @@ def clean_blank_values(apply, yes):
     for line in blank_values_cleanup.format_report(changes, deleting=apply, unreadable=unreadable):
         click.echo(line)
 
+    failures = []
     if apply and changes:
-        _apply_blank_values_cleanup(session, changes, yes)
+        failures = _apply_blank_values_cleanup(changes, yes)
+    problems = []
+    if failures:
+        problems.append(f"{len(failures)} dataset(s) could not be saved, see above; they are unchanged.")
     if unreadable:
         # the parseable values are cleaned above; the exit code says that the rest still needs a look
-        raise click.ClickException(
-            f"{len(unreadable)} resource(s) have extras that could not be parsed, see above. Fix them by hand."
-        )
+        problems.append(f"{len(unreadable)} resource(s) have extras that could not be parsed, see above. Fix them by hand.")
+    if problems:
+        raise click.ClickException(" ".join(problems))
 
 
-def _apply_blank_values_cleanup(session, changes, yes):
-    """Remove and rewrite the values, then reindex the datasets they belong to; a failed reindex fails the command."""
-    from ckan.lib import search
+def _apply_blank_values_cleanup(changes, yes):
+    """Save the affected datasets again through ``package_patch``; return the ones that could not be saved."""
+    import ckan.model as model
+    from ckan.plugins import toolkit
     from ckanext.gdi_userportal import blank_values_cleanup
 
     if not yes:
-        click.confirm("Change these values? This cannot be undone.", abort=True)
+        click.confirm(
+            "Save these datasets again without the empty values? Each save is a new version "
+            "(activity stream, modification time).",
+            abort=True,
+        )
 
-    try:
-        changed = blank_values_cleanup.apply_changes(session, changes)
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
-    click.echo(click.style(f"Changed {changed} value(s).", fg="green"))
+    site_user = toolkit.get_action("get_site_user")({"ignore_auth": True}, {})
+    patch = toolkit.get_action("package_patch")
 
-    names = {change.package_id: change.package_name for change in changes}
-    failed = []
-    for package_id, package_name in names.items():
+    def patch_dataset(package_id):
         try:
-            search.rebuild(package_id=package_id)
-        except Exception as error:  # the data is already clean; say which documents are stale
-            failed.append(package_id)
-            click.echo(click.style(f"  could not reindex {package_name} ({package_id}): {error}", fg="yellow"))
-    if failed:
-        click.echo(click.style("Run `ckan search-index rebuild` to refresh the index.", fg="yellow"))
-        raise click.ClickException(f"{len(failed)} dataset(s) could not be reindexed; the values are changed.")
+            # package_patch hands the dataset to package_update, which leaves the empty values out and reindexes
+            patch({"user": site_user["name"]}, {"id": package_id})
+        except Exception:
+            model.Session.rollback()
+            raise
+
+    result = blank_values_cleanup.apply_changes(patch_dataset, changes)
+    click.echo(click.style(f"Saved {len(result.saved)} dataset(s) without their empty values.", fg="green"))
+    for failure in result.failures:
+        click.echo(click.style(f"  could not save {failure.package_name} ({failure.package_id}): {failure.error}", fg="yellow"))
+    return result.failures
 
 
 def get_commands():

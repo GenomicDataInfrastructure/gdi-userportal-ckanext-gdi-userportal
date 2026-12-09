@@ -31,6 +31,8 @@ from ckanext.gdi_userportal.logic.action.get import (
     gdi_metadata_profile_conformance,
     gdi_metadata_profile_conformance_report,
     gdi_terms_to_translate,
+    package_autocomplete,
+    package_list,
 )
 from ckanext.gdi_userportal.logic.auth.get import (
     config_option_show,
@@ -167,6 +169,8 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
             # a dataset is saved without the fields that hold nothing (logic/action/blank_values.py)
             "package_create": blank_values_action.package_create,
             "package_update": blank_values_action.package_update,
+            "package_autocomplete": package_autocomplete,
+            "package_list": package_list,
         }
 
     def get_helpers(self):
@@ -230,11 +234,17 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
     def delete(self, entity):
         pass
 
+    @staticmethod
+    def _caller_is_sysadmin():
+        """Whether the request that runs this search is by a sysadmin; code outside a request is not."""
+        return bool(getattr(toolkit.current_user, "sysadmin", False))
+
     def before_dataset_search(self, search_params):
-        # the datasets of a harvest source whose metadata profile is not enabled are not found
-        search_params = profile_visibility.hide_from_search(
-            search_params, model.Session, profile_visibility.configured_profiles(toolkit.config)
-        )
+        # the datasets of a metadata profile that is not enabled are not found, except by a sysadmin
+        if not self._caller_is_sysadmin():
+            search_params = profile_visibility.hide_from_search(
+                search_params, model.Session, profile_visibility.configured_profiles(toolkit.config)
+            )
 
         extras = search_params.get("extras") or {}
         raw_min = extras.get(TEMPORAL_MIN_PARAM)

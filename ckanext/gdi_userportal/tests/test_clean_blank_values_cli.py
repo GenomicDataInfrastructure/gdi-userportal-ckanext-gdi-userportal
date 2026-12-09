@@ -3,10 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-The ``clean-blank-values`` command, run against SQLite with CKAN's session and search index patched.
+The ``clean-blank-values`` command, run against SQLite with CKAN's session and the ``package_patch`` action patched.
 
 The command reads the field names from the schema the conftest provides and from CKAN's own table definitions (not
 replaced here), so the core columns that are not extras (``url``, ``version``, ``format``) are exercised as well.
+It finds the values with SQL and saves each affected dataset again through ``package_patch``; the action is replaced
+here by a mock, because CKAN's own needs a CKAN database.
 Modelled on the ``profiles prune`` tests in ``profile_packs/test_action_and_cli.py``.
 """
 
@@ -77,11 +79,15 @@ def resource_extras(session, row_id):
     return json.loads(session.execute(text("SELECT extras FROM resource WHERE id = :id"), {"id": row_id}).scalar())
 
 
-def clean(db, args=(), input_=None, rebuild=None):
-    rebuild = rebuild or mock.MagicMock()
-    with mock.patch("ckan.model.Session", db), mock.patch("ckan.lib.search.rebuild", rebuild):
+def clean(db, args=(), input_=None, patch=None):
+    """Run the command; ``patch`` stands in for the ``package_patch`` action."""
+    patch = patch or mock.MagicMock()
+    actions = {"get_site_user": mock.MagicMock(return_value={"name": "site-user"}), "package_patch": patch}
+    with mock.patch("ckan.model.Session", db), mock.patch(
+        "ckan.plugins.toolkit.get_action", side_effect=lambda name: actions[name]
+    ):
         result = CliRunner().invoke(cli.gdi_userportal, ["clean-blank-values", *args], input=input_)
-    return result, rebuild
+    return result, patch
 
 
 @pytest.fixture
@@ -96,102 +102,98 @@ def test_the_schema_has_the_fields_the_fixture_relies_on():
     assert {"status", "format"} <= {f["field_name"] for f in schema["resource_fields"]}
 
 
-def test_a_dry_run_changes_nothing_and_commits_nothing(db, before):
+def test_a_dry_run_changes_nothing_and_saves_nothing(db, before):
     with mock.patch.object(db, "commit", wraps=db.commit) as commit:
-        result, rebuild = clean(db)
+        result, patch = clean(db)
 
     assert result.exit_code == 0
     assert "Would remove 4 empty value(s) and 1 value(s) with empty parts, in 2 dataset(s):" in result.output
     assert "A dry run: nothing was changed" in result.output
     commit.assert_not_called()
-    rebuild.assert_not_called()
+    patch.assert_not_called()
     assert (extras_of(db), resource_extras(db, "r1")) == before
 
 
-def test_apply_without_yes_asks_and_declining_leaves_the_data_intact(db, before):
-    result, rebuild = clean(db, ["--apply"], input_="n\n")
+def test_apply_without_yes_asks_and_declining_saves_nothing(db, before):
+    result, patch = clean(db, ["--apply"], input_="n\n")
 
     assert result.exit_code != 0
     assert "Aborted" in result.output
-    rebuild.assert_not_called()
+    patch.assert_not_called()
     assert (extras_of(db), resource_extras(db, "r1")) == before
 
 
-def test_apply_with_yes_removes_and_rewrites_and_reindexes_only_the_changed_datasets(db):
-    result, rebuild = clean(db, ["--apply", "--yes"])
+def test_apply_saves_each_affected_dataset_again_through_package_patch_and_nothing_else(db, before):
+    result, patch = clean(db, ["--apply", "--yes"])
 
     assert result.exit_code == 0
-    assert "Changed 5 value(s)." in result.output
-    assert extras_of(db) == {"e3": '{"en": "Note"}', "e4": "", "e5": "", "e7": '["x"]'}
-    assert resource_extras(db, "r1") == {"access_url": "https://x"}
-    assert resource_extras(db, "r3") == {"format": ""}
-    assert rebuild.call_args_list == [mock.call(package_id="p1"), mock.call(package_id="p2")]
-
-
-def test_a_failed_apply_rolls_back_and_changes_nothing(db, before):
-    def apply_then_fail(session, changes):
-        from ckanext.gdi_userportal import blank_values_cleanup
-
-        blank_values_cleanup.apply_changes(session, changes)
-        raise RuntimeError("disk full")
-
-    with mock.patch.object(db, "rollback", wraps=db.rollback) as rollback, mock.patch(
-        "ckanext.gdi_userportal.blank_values_cleanup.apply_changes", side_effect=apply_then_fail
-    ):
-        result, rebuild = clean(db, ["--apply", "--yes"])
-
-    assert result.exit_code != 0
-    assert isinstance(result.exception, RuntimeError)
-    rollback.assert_called_once_with()
-    rebuild.assert_not_called()
+    assert "Saved 2 dataset(s) without their empty values." in result.output
+    # the action layer validates, records and reindexes: the command writes no SQL and no index itself
+    assert patch.call_args_list == [
+        mock.call({"user": "site-user"}, {"id": "p1"}),
+        mock.call({"user": "site-user"}, {"id": "p2"}),
+    ]
     assert (extras_of(db), resource_extras(db, "r1")) == before
 
 
-def test_a_failed_reindex_names_the_dataset_prints_the_hint_and_fails(db):
-    result, _ = clean(db, ["--apply", "--yes"], rebuild=mock.MagicMock(side_effect=RuntimeError("solr down")))
+def test_a_dataset_that_cannot_be_saved_is_named_and_does_not_stop_the_others(db):
+    def patch(context, data_dict):
+        if data_dict["id"] == "p1":
+            raise RuntimeError("version: too long")
+
+    with mock.patch.object(db, "rollback", wraps=db.rollback) as session_rollback:
+        result, _ = clean(db, ["--apply", "--yes"], patch=mock.MagicMock(side_effect=patch))
 
     assert result.exit_code == 1
-    assert "could not reindex ds-one (p1): solr down" in result.output
-    assert "could not reindex ds-two (p2): solr down" in result.output
-    assert "ckan search-index rebuild" in result.output
-    assert "2 dataset(s) could not be reindexed" in result.output
-    assert extras_of(db)["e3"] == '{"en": "Note"}'  # the values stay changed: only the index is stale
+    assert "could not save ds-one (p1): version: too long" in result.output
+    assert "Saved 1 dataset(s) without their empty values." in result.output
+    assert "1 dataset(s) could not be saved" in result.output
+    session_rollback.assert_called_once_with()
 
 
 def test_a_resource_whose_extras_cannot_be_read_fails_the_dry_run_and_is_named(db, before):
     add_unreadable_resource(db)
 
-    result, rebuild = clean(db)
+    result, patch = clean(db)
 
     assert result.exit_code == 1
     assert "ds-three: resource r2: could not parse resource extras" in result.output
     assert "No empty values are stored." not in result.output
     assert (extras_of(db), resource_extras(db, "r1")) == before
-    rebuild.assert_not_called()
+    patch.assert_not_called()
 
 
-def test_apply_cleans_the_readable_values_and_still_fails_for_the_unreadable_one(db):
+def test_apply_saves_the_readable_datasets_and_still_fails_for_the_unreadable_resource(db):
     add_unreadable_resource(db)
 
-    result, rebuild = clean(db, ["--apply", "--yes"])
+    result, patch = clean(db, ["--apply", "--yes"])
 
     assert result.exit_code == 1
     assert "ds-three: resource r2: could not parse resource extras" in result.output
-    assert "Changed 5 value(s)." in result.output
-    assert "e1" not in extras_of(db) and "e2" not in extras_of(db)
-    assert rebuild.call_args_list == [mock.call(package_id="p1"), mock.call(package_id="p2")]
+    assert "Saved 2 dataset(s) without their empty values." in result.output
+    assert [call.args[1]["id"] for call in patch.call_args_list] == ["p1", "p2"]
+
+
+def test_a_dataset_that_is_not_active_is_left_alone(db):
+    db.execute(text("UPDATE package SET state = 'deleted' WHERE id = 'p2'"))
+
+    result, patch = clean(db, ["--apply", "--yes"])
+
+    assert result.exit_code == 0
+    assert [call.args[1]["id"] for call in patch.call_args_list] == ["p1"]
 
 
 def test_nothing_to_clean_says_so_and_exits_zero(db):
-    db.execute(text("DELETE FROM package_extra WHERE key IN ('provenance', 'theme', 'version_notes', 'identifier')"))
+    db.execute(text("UPDATE package_extra SET value = '[\"x\"]' WHERE key IN ('provenance', 'theme', 'identifier')"))
+    db.execute(text("UPDATE package_extra SET value = '{\"en\": \"Note\"}' WHERE key = 'version_notes'"))
     db.execute(text("UPDATE resource SET extras = '{}' WHERE id = 'r1'"))
     db.execute(text("UPDATE resource SET extras = '{}' WHERE id = 'r3'"))
 
-    result, rebuild = clean(db, ["--apply", "--yes"])
+    result, patch = clean(db, ["--apply", "--yes"])
 
     assert result.exit_code == 0
     assert "No empty values are stored." in result.output
-    rebuild.assert_not_called()
+    patch.assert_not_called()
 
 
 def test_a_schema_that_cannot_be_read_stops_the_command_with_a_message(db, before):
@@ -199,9 +201,9 @@ def test_a_schema_that_cannot_be_read_stops_the_command_with_a_message(db, befor
         "ckanext.gdi_userportal.schema_access.dataset_schema",
         side_effect=schema_access.DatasetSchemaUnavailable("the dataset schema of 'dataset' could not be read"),
     ):
-        result, rebuild = clean(db, ["--apply", "--yes"])
+        result, patch = clean(db, ["--apply", "--yes"])
 
     assert result.exit_code == 1
     assert "nothing was changed" in result.output
-    rebuild.assert_not_called()
+    patch.assert_not_called()
     assert (extras_of(db), resource_extras(db, "r1")) == before

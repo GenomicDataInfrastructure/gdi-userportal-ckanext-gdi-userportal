@@ -28,24 +28,35 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import json
+import time
 
 from sqlalchemy import bindparam, inspect, text
 
 # The harvest source config key that names a metadata profile (ckanext.dcat.metadata_profiles).
 SOURCE_METADATA_PROFILE_KEY = "metadata_profile"
 
+# table -> True when it exists, else the monotonic time it was found missing
 _TABLE_EXISTS: dict = {}
+MISSING_TABLE_RECHECK = 60
 
 
-def table_exists(session, name):
-    """Whether the table exists, asked of the database once per process and table.
+def table_exists(session, name, now=time.monotonic):
+    """Whether the table exists, asked of the database at most once per process and table, or per minute when it is missing.
 
-    The search and every authorised package_show ask this, and the answer does not change while CKAN runs.
+    The search and every authorised package_show ask this. A table that exists does not go away while CKAN
+    runs, so a "yes" is kept. A table that is missing can still be created (the harvest plugin's
+    ``ckan db upgrade`` on a running process), so a "no" is kept for ``MISSING_TABLE_RECHECK`` seconds only: a
+    permanent "no" would keep every harvested dataset visible until a restart.
     ``reset_table_cache`` forgets the answers, for tests that use a different database.
     """
-    if name not in _TABLE_EXISTS:
-        _TABLE_EXISTS[name] = inspect(session.get_bind()).has_table(name)
-    return _TABLE_EXISTS[name]
+    if _TABLE_EXISTS.get(name) is True:
+        return True
+    checked = _TABLE_EXISTS.get(name)
+    if checked is not None and now() - checked < MISSING_TABLE_RECHECK:
+        return False
+    exists = inspect(session.get_bind()).has_table(name)
+    _TABLE_EXISTS[name] = True if exists else now()
+    return exists
 
 
 def reset_table_cache():
@@ -95,26 +106,49 @@ def find_orphaned_extras(session, keys, package_type="dataset"):
     return [Orphan(*identity, tuple(found)) for identity, found in grouped.items()]
 
 
-def hidden_package_ids(session, package_ids, sources):
-    """The ids among ``package_ids`` whose current harvest source is one of ``sources`` (retired sources).
-
-    These are the datasets the portal hides. The source of a dataset is the one of its current harvest object
-    with the latest ``import_finished``, as ``profile_visibility.package_source_id`` reads it, so the hide and
-    this agree. A dataset no harvest source created is never in the answer.
-    """
-    retired = {source.source_id for source in sources}
+def recorded_profiles(session, package_ids):
+    """``{package id: profile}`` of the datasets among ``package_ids`` that carry the extra the harvester records."""
     ids = sorted(set(package_ids))
-    if not retired or not ids or not table_exists(session, "harvest_object"):
+    statement = text(
+        "SELECT package_id, value FROM package_extra "
+        "WHERE key = :key AND state = 'active' AND package_id IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    recorded = {}
+    for start in range(0, len(ids), 500):
+        for package_id, value in session.execute(statement, {"key": SOURCE_METADATA_PROFILE_KEY, "ids": ids[start : start + 500]}):
+            if isinstance(value, str) and value.strip():
+                recorded[package_id] = value.strip()
+    return recorded
+
+
+def hidden_package_ids(session, package_ids, sources, enabled=None):
+    """The ids among ``package_ids`` the portal hides: the datasets that follow a profile that is not enabled.
+
+    A dataset follows the profile the harvester recorded on it (the extra ``metadata_profile``); when ``enabled``
+    is given, a recorded profile outside it hides the dataset and one inside it does not, whatever the source says.
+    A dataset without a record follows its source: it is hidden when its current harvest source is one of
+    ``sources`` (retired sources). The source is the one of its current harvest object with the latest
+    ``import_finished``, as ``profile_visibility.package_source_id`` reads it, so the hide and this agree.
+    A dataset no harvest source created and that records no profile is never in the answer.
+    """
+    ids = sorted(set(package_ids))
+    if not ids:
         return set()
+    recorded = recorded_profiles(session, ids) if enabled is not None else {}
+    hidden = {package_id for package_id, profile in recorded.items() if profile not in enabled}
+    retired = {source.source_id for source in sources}
+    unrecorded = [package_id for package_id in ids if package_id not in recorded]
+    if not retired or not unrecorded or not table_exists(session, "harvest_object"):
+        return hidden
     statement = text(
         "SELECT package_id, harvest_source_id FROM harvest_object "
         "WHERE current AND package_id IN :ids ORDER BY import_finished DESC, gathered DESC"
     ).bindparams(bindparam("ids", expanding=True))
     latest = {}
-    for start in range(0, len(ids), 500):
-        for package_id, source_id in session.execute(statement, {"ids": ids[start : start + 500]}):
+    for start in range(0, len(unrecorded), 500):
+        for package_id, source_id in session.execute(statement, {"ids": unrecorded[start : start + 500]}):
             latest.setdefault(package_id, source_id)  # the first row of a dataset is its latest object
-    return {package_id for package_id, source_id in latest.items() if source_id in retired}
+    return hidden | {package_id for package_id, source_id in latest.items() if source_id in retired}
 
 
 def split_hidden(orphans, hidden_ids):

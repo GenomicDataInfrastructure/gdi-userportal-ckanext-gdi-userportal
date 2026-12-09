@@ -4,18 +4,23 @@
 
 """Datasets that belong to a metadata profile the deployment does not enable are hidden.
 
-A harvest source names its profile with the ``metadata_profile`` key of its config. When that profile
-is not among the enabled ones (``ckanext.dcat.metadata_profiles``), the datasets the source harvested
-are valid for a model this deployment does not run: they stay in the database, untouched, and are left
-out of the search (and so of every count), and a dataset page or ``package_show`` answers "not found" to
-everyone but a sysadmin. Enable the profile again and they are back; nothing is reharvested or pruned.
+The profile of a dataset is the one the harvester recorded on it when it was imported: the extra
+``metadata_profile`` (ckanext-dcat writes it for every dataset it harvests). A dataset that has none, because
+it was harvested before the extra existed, follows the profile its harvest source names now. A dataset that
+no harvest source created, and a source without ``metadata_profile`` (it uses the main profile, which is always
+enabled), is never hidden: nothing says which other profile it follows.
+
+When the profile of a dataset is not among the enabled ones (``ckanext.dcat.metadata_profiles``), the dataset is
+valid for a model this deployment does not run: it stays in the database, untouched, and is left out of the
+search (and so of every count), of ``package_list`` and ``package_autocomplete``, and a dataset page or
+``package_show`` answers "not found". A sysadmin sees every dataset everywhere. Enable the profile again and the
+datasets are back; nothing is reharvested or pruned. When a source is given another profile, its datasets follow
+it as soon as they are harvested again (the extra is rewritten); until then the profile they were harvested with
+decides, and a dataset without the extra follows the source at once.
 
 The enabled profiles are read in one place, ``configured_profiles``, with the rules the profile generator
 applies to ``GDI_METADATA_PROFILES``: an unset or blank option means the default profile, so a dropped
-config line hides the sources of every other profile rather than hiding nothing.
-
-A source without ``metadata_profile`` uses the main profile, which is always enabled, and a dataset
-that no harvest source created is never hidden: there is nothing that says which profile it follows.
+config line hides the datasets of every other profile rather than hiding nothing.
 """
 
 from __future__ import annotations
@@ -33,7 +38,10 @@ from ckanext.gdi_userportal.profile_packs.prune import (
 )
 
 ENABLED_PROFILES_OPTION = generator.OPTION_PROFILES
-SEARCH_FIELD = "harvest_source_id"
+SOURCE_FIELD = "harvest_source_id"
+# The extra the harvester records on a dataset, and the Solr field CKAN indexes it as
+PROFILE_EXTRA = "metadata_profile"
+PROFILE_FIELD = PROFILE_EXTRA
 
 
 def enabled_profiles(raw) -> list:
@@ -106,20 +114,86 @@ def _named_profile(config) -> Optional[str]:
     return profile.strip() if isinstance(profile, str) and profile.strip() else None
 
 
+def recorded_profile(session, package_id) -> Optional[str]:
+    """The metadata profile the harvester recorded on the dataset, or None when it has none."""
+    if not package_id:
+        return None
+    value = session.execute(
+        text(
+            "SELECT value FROM package_extra "
+            "WHERE package_id = :id AND key = :key AND state = 'active' LIMIT 1"
+        ),
+        {"id": package_id, "key": PROFILE_EXTRA},
+    ).scalar()
+    return value.strip() or None if isinstance(value, str) else None
+
+
 def is_hidden(session, enabled: Iterable[str], package_id) -> bool:
+    """Whether the dataset follows a profile that is not enabled: the recorded one, else its source's."""
+    enabled = list(enabled)
+    recorded = recorded_profile(session, package_id)
+    if recorded:
+        return recorded not in enabled
     hidden = hidden_source_ids(session, enabled)
     return bool(hidden) and package_source_id(session, package_id) in hidden
 
 
-def search_exclusion(source_ids: Iterable[str]) -> Optional[str]:
-    """The Solr filter query that leaves out the datasets of these sources, None when there are none."""
-    quoted = " OR ".join(f'"{source_id}"' for source_id in source_ids)
-    return f"-{SEARCH_FIELD}:({quoted})" if quoted else None
+def hidden_package_names(session, enabled: Iterable[str]) -> set:
+    """The names of the datasets that follow a profile that is not enabled.
+
+    For ``package_list`` and ``package_autocomplete``, which CKAN answers without the search hook. Empty when
+    nothing is hidden, which is the usual case and costs the two queries below.
+    """
+    enabled = list(enabled)
+    names = set()
+    # Recorded: the extra names a profile that is not enabled
+    for name, value in session.execute(
+        text(
+            "SELECT p.name, e.value FROM package p JOIN package_extra e ON e.package_id = p.id "
+            "WHERE e.key = :key AND e.state = 'active'"
+        ),
+        {"key": PROFILE_EXTRA},
+    ):
+        if isinstance(value, str) and value.strip() and value.strip() not in enabled:
+            names.add(name)
+    # Not recorded: the dataset's source names a profile that is not enabled
+    hidden_sources = set(hidden_source_ids(session, enabled))
+    if hidden_sources and table_exists(session, "harvest_object"):
+        candidates = session.execute(
+            text(
+                "SELECT DISTINCT p.id, p.name FROM package p JOIN harvest_object o ON o.package_id = p.id "
+                "WHERE o.current AND NOT EXISTS ("
+                "SELECT 1 FROM package_extra e WHERE e.package_id = p.id AND e.key = :key "
+                "AND e.state = 'active' AND TRIM(e.value) <> '')"
+            ),
+            {"key": PROFILE_EXTRA},
+        ).all()
+        names.update(
+            name for package_id, name in candidates if package_source_id(session, package_id) in hidden_sources
+        )
+    return names
+
+
+def _quoted(values: Iterable[str]) -> str:
+    return " OR ".join('"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"' for value in values)
+
+
+def search_exclusions(enabled: Iterable[str], source_ids: Iterable[str]) -> list:
+    """The Solr filter queries that leave out the datasets that follow a profile that is not enabled.
+
+    One leaves out the datasets that record a profile outside ``enabled``; one leaves out the datasets that
+    record none and come from a source whose profile is not enabled (only when there is such a source).
+    """
+    exclusions = [f"-(+{PROFILE_FIELD}:[* TO *] -{PROFILE_FIELD}:({_quoted(enabled)}))"]
+    sources = _quoted(source_ids)
+    if sources:
+        exclusions.append(f"-(+{SOURCE_FIELD}:({sources}) -{PROFILE_FIELD}:[* TO *])")
+    return exclusions
 
 
 def hide_from_search(search_params: dict, session, enabled: Iterable[str]) -> dict:
-    """``search_params`` with the datasets of sources of a profile that is not enabled filtered out."""
-    exclusion = search_exclusion(hidden_source_ids(session, enabled))
-    if exclusion:
-        search_params["fq_list"] = [*(search_params.get("fq_list") or []), exclusion]
+    """``search_params`` with the datasets of a profile that is not enabled filtered out."""
+    enabled = list(enabled)
+    exclusions = search_exclusions(enabled, hidden_source_ids(session, enabled))
+    search_params["fq_list"] = [*(search_params.get("fq_list") or []), *exclusions]
     return search_params

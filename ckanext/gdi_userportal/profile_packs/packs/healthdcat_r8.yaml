@@ -137,7 +137,6 @@ overrides:
     preset: multiple_text
     validators: ignore_missing scheming_multiple_text
     help_text: The type of the dataset (dct:type). One or more.
-    solr: {multiple: false, all_values: vocab_dcat_type, text: false}
 field_order: alphabetical  # by label, the title and the description first
 conformance: conformance/healthdcat_r8.json
 series_schema: ckanext.gdi_userportal:scheming/schemas/dataset_series_r8.yaml

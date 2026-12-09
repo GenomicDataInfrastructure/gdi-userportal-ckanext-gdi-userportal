@@ -134,12 +134,12 @@ def _session():
     engine = create_engine("sqlite://")
     session = sessionmaker(bind=engine)()
     for statement in (
-        "CREATE TABLE package (id TEXT PRIMARY KEY, name TEXT, type TEXT)",
+        "CREATE TABLE package (id TEXT PRIMARY KEY, name TEXT, type TEXT, state TEXT)",
         "CREATE TABLE package_extra (id TEXT PRIMARY KEY, package_id TEXT, key TEXT, value TEXT, state TEXT)",
         "CREATE TABLE resource (id TEXT PRIMARY KEY, package_id TEXT, extras TEXT, state TEXT, position INTEGER)",
     ):
         session.execute(text(statement))
-    session.execute(text("INSERT INTO package VALUES ('p1', 'one', 'dataset')"))
+    session.execute(text("INSERT INTO package VALUES ('p1', 'one', 'dataset', 'active')"))
     extras = [
         ("e1", "provenance", '{"en": "", "nl": ""}'),
         ("e2", "theme", "[]"),
@@ -196,22 +196,44 @@ class TestTheCleanup:
         self.changes(session)
         assert session.execute(text("SELECT count(*) FROM package_extra")).scalar() == 6
 
-    def test_applying_removes_and_rewrites(self):
+    def test_applying_saves_each_affected_dataset_again_through_the_action_and_does_not_touch_the_tables(self):
         session = _session()
-        blank_values_cleanup.apply_changes(session, self.changes(session))
-        rows = dict(session.execute(text("SELECT key, value FROM package_extra")).fetchall())
-        assert rows == {"version_notes": '{"en": "Note"}', "language": '["http://x/NLD"]', "not_in_the_schema": ""}
-        # a list that stays a list: the validation of the dataset needs the list, not a JSON text of it
-        assert json.loads(session.execute(text("SELECT extras FROM resource")).scalar()) == {
-            "access_url": "https://x",
-            "language": ["http://x/NLD"],
-        }
-        assert self.changes(session) == []
+        before = session.execute(text("SELECT id, value FROM package_extra ORDER BY id")).fetchall()
+        saved = []
+
+        result = blank_values_cleanup.apply_changes(saved.append, self.changes(session))
+
+        assert saved == ["p1"]  # one save for the dataset, however many values it had
+        assert result == blank_values_cleanup.Applied(["one"], [])
+        assert session.execute(text("SELECT id, value FROM package_extra ORDER BY id")).fetchall() == before
+
+    def test_a_dataset_that_cannot_be_saved_is_reported_and_the_others_are_still_saved(self):
+        session = _session()
+        session.execute(text("INSERT INTO package VALUES ('p2', 'two', 'dataset', 'active')"))
+        session.execute(text("INSERT INTO package_extra VALUES ('x1', 'p2', 'theme', '[]', 'active')"))
+
+        def patch(package_id):
+            if package_id == "p1":
+                raise ValueError("version: too long")
+
+        result = blank_values_cleanup.apply_changes(patch, self.changes(session))
+
+        assert result.saved == ["two"]
+        assert result.failures == [blank_values_cleanup.Failure("p1", "one", "version: too long")]
+
+    def test_a_deleted_dataset_is_not_listed(self):
+        session = _session()
+        before = len(self.changes(session))
+        session.execute(text("UPDATE package SET state = 'deleted' WHERE id = 'p1'"))
+
+        assert before > 0 and self.changes(session) == []
 
     def test_the_report_says_what_would_happen(self):
         lines = blank_values_cleanup.format_report(self.changes(_session()), deleting=False)
         assert lines[0].startswith("Would remove 5 empty value(s) and 2 value(s) with empty parts, in 1 dataset(s)")
         assert lines[-1].startswith("A dry run")
+        assert "new version of the dataset" in lines[-1]
+        assert "package" not in lines[-1] or "new version" in lines[-1]
         assert blank_values_cleanup.format_report([], deleting=False) == ["No empty values are stored."]
 
 
@@ -246,14 +268,13 @@ class TestTheResourcesThatCannotBeRead:
 
         assert [item.resource_id for item in blank_values_cleanup.find_unreadable(session)] == ["r0"]
 
-    def test_an_unreadable_resource_is_not_changed_and_the_others_still_are(self):
+    def test_a_dataset_with_an_unreadable_resource_is_not_listed_for_it_and_the_readable_values_still_are(self):
         session = _resources_session("[not-json", '{"status": ""}')
+
         changes = blank_values_cleanup.find_changes(session, lambda package_type: (set(), {"status"}))
 
-        blank_values_cleanup.apply_changes(session, changes)
-
+        assert [(c.kind, c.row_id, c.key) for c in changes] == [("resource", "r1", "status")]
         assert session.execute(text("SELECT extras FROM resource WHERE id = 'r0'")).scalar() == "[not-json"
-        assert json.loads(session.execute(text("SELECT extras FROM resource WHERE id = 'r1'")).scalar()) == {}
 
     def test_the_report_without_unreadable_resources_is_unchanged(self):
         session = _resources_session('{"status": ""}')
