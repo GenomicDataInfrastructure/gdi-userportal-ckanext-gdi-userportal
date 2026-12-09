@@ -10,6 +10,10 @@ are valid for a model this deployment does not run: they stay in the database, u
 out of the search (and so of every count), and a dataset page or ``package_show`` answers "not found" to
 everyone but a sysadmin. Enable the profile again and they are back; nothing is reharvested or pruned.
 
+The enabled profiles are read in one place, ``configured_profiles``, with the rules the profile generator
+applies to ``GDI_METADATA_PROFILES``: an unset or blank option means the default profile, so a dropped
+config line hides the sources of every other profile rather than hiding nothing.
+
 A source without ``metadata_profile`` uses the main profile, which is always enabled, and a dataset
 that no harvest source created is never hidden: there is nothing that says which profile it follows.
 """
@@ -17,40 +21,63 @@ that no harvest source created is never hidden: there is nothing that says which
 from __future__ import annotations
 
 import json
-import re
 from typing import Iterable, Optional
 
-from ckanext.gdi_userportal.profile_packs.prune import SOURCE_METADATA_PROFILE_KEY, find_sources_with_retired_profile
+from sqlalchemy import bindparam, text
 
-ENABLED_PROFILES_OPTION = "ckanext.dcat.metadata_profiles"
+from ckanext.gdi_userportal.profile_packs import generator
+from ckanext.gdi_userportal.profile_packs.prune import (
+    SOURCE_METADATA_PROFILE_KEY,
+    find_sources_with_retired_profile,
+    table_exists,
+)
+
+ENABLED_PROFILES_OPTION = generator.OPTION_PROFILES
 SEARCH_FIELD = "harvest_source_id"
 
 
 def enabled_profiles(raw) -> list:
-    """The enabled profiles of the config option: a string split on whitespace and commas, or a list."""
-    if raw is None:
-        return []
-    if isinstance(raw, str):
-        return [name for name in re.split(r"[,\s]+", raw) if name]
-    return [str(name).strip() for name in raw if str(name).strip()]
+    """The enabled profiles of the config option, as the profile generator reads them.
+
+    A string is split on commas and whitespace; a list is joined first, so both forms agree. Unset or
+    blank means the default profile (``generator.DEFAULT_PROFILE``), never no profile.
+    """
+    if raw is not None and not isinstance(raw, str):
+        raw = " ".join(str(name) for name in raw)
+    if raw is None or not raw.strip():
+        return [generator.DEFAULT_PROFILE]
+    return generator.parse_profiles(raw)
+
+
+def configured_profiles(config) -> list:
+    """The enabled profiles, read from the option of a CKAN config (or any mapping). The only place it is read."""
+    return enabled_profiles(config.get(ENABLED_PROFILES_OPTION))
+
+
+def option_is_set(raw) -> bool:
+    """Whether the config option names any profile. Used to warn when it has been dropped."""
+    return raw is not None and bool(str(raw).strip())
 
 
 def hidden_source_ids(session, enabled: Iterable[str]) -> list:
-    """The harvest sources whose profile is not enabled. Nothing is hidden when no profiles are configured."""
-    enabled = list(enabled)
-    if not enabled:
-        return []
-    return [source.source_id for source in find_sources_with_retired_profile(session, enabled)]
+    """The harvest sources that name a profile outside ``enabled``. A source without a profile is never hidden."""
+    return [source.source_id for source in find_sources_with_retired_profile(session, list(enabled))]
 
 
 def package_source_id(session, package_id) -> Optional[str]:
-    """The harvest source that created the dataset, from its current harvest object, or None."""
-    from sqlalchemy import inspect, text
+    """The harvest source of the dataset's current harvest object, or None.
 
-    if not package_id or not inspect(session.get_bind()).has_table("harvest_object"):
+    The object is the one CKAN's harvest extension indexes (``before_dataset_index``): the current object
+    with the latest ``import_finished``, so search and package_show agree on which source a dataset is from.
+    """
+    if not package_id or not table_exists(session, "harvest_object"):
         return None
     return session.execute(
-        text("SELECT harvest_source_id FROM harvest_object WHERE package_id = :id AND current ORDER BY gathered DESC LIMIT 1"),
+        text(
+            "SELECT harvest_source_id FROM harvest_object "
+            "WHERE package_id = :id AND current "
+            "ORDER BY import_finished DESC, gathered DESC LIMIT 1"
+        ),
         {"id": package_id},
     ).scalar()
 
@@ -61,10 +88,8 @@ def source_profiles(session, source_ids: Iterable[str]) -> dict:
     A source that names no profile, or whose config is not JSON, maps to None: it follows the main profile.
     A source that does not exist, or a deployment without ckanext-harvest, is simply absent from the answer.
     """
-    from sqlalchemy import bindparam, inspect, text
-
     ids = sorted({source_id for source_id in source_ids if source_id})
-    if not ids or not inspect(session.get_bind()).has_table("harvest_source"):
+    if not ids or not table_exists(session, "harvest_source"):
         return {}
     statement = text("SELECT id, config FROM harvest_source WHERE id IN :ids").bindparams(
         bindparam("ids", expanding=True)

@@ -38,6 +38,16 @@ class Change:
     after: Any
 
 
+@dataclasses.dataclass(frozen=True)
+class Unreadable:
+    """A resource whose extras are stored but are not a JSON object. Nothing is changed in it: it needs a look by hand,
+    and it is reported as such rather than as having no empty values."""
+
+    resource_id: str
+    package_id: str
+    package_name: str
+
+
 def _changed(value: Any, names: Collection[str], key: str) -> Tuple[bool, Any]:
     """Whether the value of a schema field holds empty parts, and what it is without them (the same type)."""
     if key not in names:
@@ -66,27 +76,30 @@ def _extra_changes(session, field_names: FieldNames) -> List[Change]:
     return changes
 
 
-def _stored_extras(raw) -> dict:
-    """The extras of a resource: a JSON text, or already an object; nothing when it is neither."""
+def _stored_extras(raw) -> Optional[dict]:
+    """The extras of a resource: a JSON text, or already an object. None when they are neither (not readable)."""
     try:
         stored = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
-        return {}
-    return dict(stored) if isinstance(stored, dict) else {}
+        return None
+    return dict(stored) if isinstance(stored, dict) else None
 
 
-def _resource_changes(session, field_names: FieldNames) -> List[Change]:
-    rows = session.execute(
+def _resource_rows(session):
+    return session.execute(
         text(
             "SELECT r.id, r.package_id, p.name, p.type, r.extras FROM resource r "
             "JOIN package p ON p.id = r.package_id WHERE r.state = 'active' AND r.extras IS NOT NULL "
             "ORDER BY p.name, r.position"
         )
     ).fetchall()
+
+
+def _resource_changes(session, field_names: FieldNames) -> List[Change]:
     changes = []
-    for row_id, package_id, name, package_type, raw in rows:
+    for row_id, package_id, name, package_type, raw in _resource_rows(session):
         names = field_names(package_type)[1]
-        for key, value in _stored_extras(raw).items():
+        for key, value in (_stored_extras(raw) or {}).items():
             different, after = _changed(value, names, key)
             if different:
                 changes.append(Change(RESOURCE, row_id, package_id, name, key, value, after))
@@ -96,6 +109,15 @@ def _resource_changes(session, field_names: FieldNames) -> List[Change]:
 def find_changes(session, field_names: FieldNames) -> List[Change]:
     """The values of active datasets and resources that hold empty parts."""
     return _extra_changes(session, field_names) + _resource_changes(session, field_names)
+
+
+def find_unreadable(session) -> List[Unreadable]:
+    """The resources whose extras cannot be read as an object (they are left as they are)."""
+    return [
+        Unreadable(row_id, package_id, name)
+        for row_id, package_id, name, _package_type, raw in _resource_rows(session)
+        if _stored_extras(raw) is None
+    ]
 
 
 def apply_changes(session, changes: List[Change]) -> int:
@@ -114,7 +136,7 @@ def apply_changes(session, changes: List[Change]) -> int:
             resources.setdefault(change.row_id, []).append(change)
     for row_id, resource_changes in resources.items():
         raw = session.execute(text("SELECT extras FROM resource WHERE id = :id"), {"id": row_id}).scalar()
-        stored = _stored_extras(raw)
+        stored = _stored_extras(raw) or {}
         for change in resource_changes:
             if change.after is None:
                 stored.pop(change.key, None)
@@ -127,10 +149,7 @@ def apply_changes(session, changes: List[Change]) -> int:
     return len(changes)
 
 
-def format_report(changes: List[Change], deleting: bool) -> List[str]:
-    """The report lines: what is removed and what is rewritten, per dataset."""
-    if not changes:
-        return ["No empty values are stored."]
+def _change_lines(changes: List[Change], deleting: bool) -> List[str]:
     removed = sum(1 for change in changes if change.after is None)
     lines = [
         "%s %d empty value(s) and %d value(s) with empty parts, in %d dataset(s):"
@@ -144,6 +163,18 @@ def format_report(changes: List[Change], deleting: bool) -> List[str]:
         what = "remove" if change.after is None else "rewrite"
         scope = "resource " if change.kind == RESOURCE else ""
         lines.append("  %s%s: %s %s" % (scope, change.key, what, _shown(change.before)[:60]))
-    if not deleting:
+    return lines
+
+
+def format_report(changes: List[Change], deleting: bool, unreadable: Collection[Unreadable] = ()) -> List[str]:
+    """The report lines: what is removed and what is rewritten, per dataset, then the resources that could not be read."""
+    if not changes and not unreadable:
+        return ["No empty values are stored."]
+    lines = _change_lines(changes, deleting) if changes else []
+    for item in unreadable:
+        lines.append(
+            "%s: resource %s: could not parse resource extras (left as it is)" % (item.package_name, item.resource_id)
+        )
+    if changes and not deleting:
         lines.append("A dry run: nothing was changed. Use --apply to change it.")
     return lines

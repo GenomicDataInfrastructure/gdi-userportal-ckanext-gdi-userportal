@@ -63,8 +63,9 @@ def enhanced_package_search(context, data_dict) -> dict:
     values_to_translate = collect_search_values_to_translate(result)
     lang = get_request_language()
     translations = get_translations(values_to_translate, lang=lang)
+    # a row keeps the keys its record has; only enhanced_package_show gives every schema field a key (fill_absent)
     result["results"] = [
-        replace_package(package, translations, lang=lang)
+        replace_package(package, translations, lang=lang, fill_absent=False)
         for package in result["results"]
     ]
     if "search_facets" in result.keys():
@@ -221,18 +222,25 @@ def gdi_metadata_profile_conformance(context, data_dict) -> dict:
     }
 
 
-@toolkit.side_effect_free
-def gdi_metadata_profile_conformance_report(context, data_dict=None) -> dict:
-    """
-    The datasets that do not conform to the deployment's enabled metadata profiles, per profile.
+def _report_max_items(value) -> int:
+    """The ``max_items`` of the report action: a whole number of at least 1, the default when absent."""
+    if value in (None, ""):
+        return conformance_service.REPORT_MAX_ITEMS
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 0
+    if number < 1:
+        raise toolkit.ValidationError({"max_items": ["Must be a whole number of at least 1"]})
+    return number
 
-    Sysadmins only. Computed from the search on every call and stored nowhere; the datasets of a
-    harvest source whose profile is not enabled are hidden from the search and so left out.
 
-    :param profile: limit the report to this enabled profile (default: every enabled profile)
+def conformance_report_for(context, profile, max_items=None) -> dict:
+    """The report over the search as ``context`` sees it; ``max_items`` None lists every item.
+
+    ``profile`` is a name or None; a profile that is not enabled is a ValidationError. No authorization here:
+    the caller checks it.
     """
-    toolkit.check_access("gdi_metadata_profile_conformance_report", context, data_dict)
-    profile = ((data_dict or {}).get("profile") or "").strip() or None
     enabled = conformance_service.enabled_profiles(toolkit.config)
     if profile is not None and profile not in enabled:
         raise toolkit.ValidationError(
@@ -245,7 +253,7 @@ def gdi_metadata_profile_conformance_report(context, data_dict=None) -> dict:
         return search(dict(context), query)
 
     return conformance_service.conformance_report(
-        package_search, toolkit.config, [profile] if profile else None, _source_profiles
+        package_search, toolkit.config, [profile] if profile else None, _source_profiles, max_items=max_items
     )
 
 
@@ -269,6 +277,25 @@ def gdi_terms_to_translate(context, data_dict) -> dict:
     record = copy.deepcopy(package)
     record["resources"] = [resource for resource in record.get("resources") or [] if isinstance(resource, dict)]
     return {"terms": sorted(str(term) for term in collect_values_to_translate(record) if isinstance(term, str))}
+
+
+@toolkit.side_effect_free
+def gdi_metadata_profile_conformance_report(context, data_dict=None) -> dict:
+    """
+    The datasets that do not conform to the deployment's enabled metadata profiles, per profile.
+
+    Sysadmins only. Computed from the search on every call and stored nowhere; the datasets of a
+    harvest source whose profile is not enabled are hidden from the search and so left out.
+
+    At most ``max_items`` (default 1000) items are listed per profile and class; a section that lost some
+    is marked ``truncated``, and so is the report. The counts are the totals either way. The CLI lists all.
+
+    :param profile: limit the report to this enabled profile (default: every enabled profile)
+    :param max_items: the most items listed per profile and class (default 1000)
+    """
+    toolkit.check_access("gdi_metadata_profile_conformance_report", context, data_dict)
+    profile = ((data_dict or {}).get("profile") or "").strip() or None
+    return conformance_report_for(context, profile, _report_max_items((data_dict or {}).get("max_items")))
 
 
 @toolkit.side_effect_free

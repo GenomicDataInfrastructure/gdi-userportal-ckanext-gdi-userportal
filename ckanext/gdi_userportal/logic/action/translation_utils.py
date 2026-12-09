@@ -6,7 +6,7 @@
 
 from dataclasses import dataclass
 import logging
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ckan.common import config
 
@@ -167,15 +167,39 @@ class SchemaPlans:
     package_agents: Dict[str, dict]
     resource_agents: Dict[str, dict]
     language_fields: frozenset
-    dataset_fields: tuple = ()
-    resource_fields: tuple = ()
+    dataset_fill: tuple = ()
+    resource_fill: tuple = ()
+
+
+# (dataset type, id of the dataset fields, id of the resource fields) -> (the two lists, the plans). The lists are kept
+# so that their ids cannot be reused while the entry is there, and an entry is only used for the same list objects.
+_PLANS: Dict[Tuple[str, int, int], Tuple[Any, Any, SchemaPlans]] = {}
+
+
+def clear_plan_cache() -> None:
+    """Forget the plans of the dataset types. A schema that changed is never served a stale plan (the plans are kept
+    per schema object); this is for the tests, and for a reload that should give the memory back."""
+    _PLANS.clear()
 
 
 def plans_for(dataset_type: Optional[str]) -> SchemaPlans:
-    """The plans of a dataset type, read from its schema (see ``schema_fields.translation_plan``)."""
+    """The plans of a dataset type, read from its schema (see ``schema_fields.translation_plan``).
+
+    Built once per schema object: the search translates every row, and each row asks for the plans.
+    """
     schema = schema_access.dataset_schema(dataset_type)
-    dataset_fields = schema.get("dataset_fields") or []
-    resource_fields = schema.get("resource_fields") or []
+    dataset_fields = schema.get("dataset_fields")
+    resource_fields = schema.get("resource_fields")
+    key = (dataset_type or "", id(dataset_fields), id(resource_fields))
+    cached = _PLANS.get(key)
+    if cached is not None and cached[0] is dataset_fields and cached[1] is resource_fields:
+        return cached[2]
+    plans = _build_plans(dataset_fields or [], resource_fields or [])
+    _PLANS[key] = (dataset_fields, resource_fields, plans)
+    return plans
+
+
+def _build_plans(dataset_fields: List[dict], resource_fields: List[dict]) -> SchemaPlans:
     package = {name: {"mark": {}, "children": {}} for name in CORE_TRANSLATED_FIELDS}
     package.update(schema_fields.translation_plan(dataset_fields))
     return SchemaPlans(
@@ -184,8 +208,8 @@ def plans_for(dataset_type: Optional[str]) -> SchemaPlans:
         package_agents=schema_fields.agent_plan(dataset_fields),
         resource_agents=schema_fields.agent_plan(resource_fields),
         language_fields=frozenset(schema_fields.fluent_text_fields(dataset_fields, resource_fields)),
-        dataset_fields=tuple(dataset_fields),
-        resource_fields=tuple(resource_fields),
+        dataset_fill=_fill_plan(dataset_fields),
+        resource_fill=_fill_plan(resource_fields),
     )
 
 
@@ -250,7 +274,12 @@ def collect_search_values_to_translate(result: Dict) -> List:
     return list(set(values_to_translate))
 
 
-def replace_package(data, translation_dict, lang: Optional[str] = None):
+def replace_package(data, translation_dict, lang: Optional[str] = None, fill_absent: bool = True):
+    """The dataset (or a search row) in the language, with its terms translated.
+
+    ``fill_absent`` gives every field of the schema a key, also when it has no value: the dataset as the API shows
+    it does, the search results do not (``enhanced_package_search`` passes False).
+    """
     preferred_lang = get_preferred_language(lang)
     plans = plans_for(data.get("type"))
 
@@ -258,32 +287,42 @@ def replace_package(data, translation_dict, lang: Optional[str] = None):
     _select_keywords_everywhere(data, preferred_lang)
     _normalize_tags_field(data)
 
-    data = _translate_record(data, plans.package, translation_dict)
+    data = _translate_record(data, plans.package, translation_dict, fill=fill_absent)
     resources = data.get("resources", [])
 
     for resource in resources:
         # a translated repeating field of a distribution (its access services) is a list, empty when it is absent
-        resource = _translate_record(resource, plans.resource, translation_dict, absent_list=[])
-        _fill_absent_fields(resource, plans.resource_fields)
+        resource = _translate_record(resource, plans.resource, translation_dict, absent_list=[], fill=fill_absent)
+        if fill_absent:
+            _fill_absent_fields(resource, plans.resource_fill)
     data["resources"] = resources
-    _fill_absent_fields(data, plans.dataset_fields)
+    if fill_absent:
+        _fill_absent_fields(data, plans.dataset_fill)
     _normalize_agent_identifiers(data, plans)
 
     return data
 
 
-def _fill_absent_fields(record: Any, fields: Iterable[Mapping]) -> None:
-    """Give every field of the schema a key, also when it has no value (blank values are not stored).
+def _fill_plan(fields: Iterable[Mapping]) -> tuple:
+    """The named fields of a schema, each with the plan of its repeating subfields: ``(name, field, subfield plan)``."""
+    plan = []
+    for name, field in schema_fields.by_name(fields).items():
+        subfields = schema_fields.subfields(field)
+        plan.append((name, field, _fill_plan(subfields) if subfields else ()))
+    return tuple(plan)
+
+
+def _fill_absent_fields(record: Any, plan: tuple) -> None:
+    """Give every field of a plan (see ``_fill_plan``) a key, also when it has no value (blank values are not stored).
 
     The model the API shows is the one the schema describes, so clients can rely on every key being there: ``[]``
     for a field that holds a list, None for any other. This goes into the rows of a repeating field as well.
     """
     if not isinstance(record, dict):
         return
-    for name, field in schema_fields.by_name(fields).items():
+    for name, field, subfields in plan:
         if record.get(name) is None:
             record[name] = schema_fields.empty_value(field)
-        subfields = schema_fields.subfields(field)
         if subfields:
             for row in _dicts(record[name]):
                 _fill_absent_fields(row, subfields)
@@ -394,15 +433,19 @@ def _normalize_tags_field(data: Any) -> None:
     data["tags"] = normalized_tags
 
 
-def _translate_record(record, plan, translation_dict, absent_list=None):
+def _translate_record(record, plan, translation_dict, absent_list=None, fill=True):
     """Show the fields of ``plan`` of a dataset or resource as ``{name, display_name}``.
 
-    A planned field the record does not have is None (``absent_list`` for one that has translated subfields).
+    A planned field the record does not have is None, as it always was in the list view too. One that has translated
+    subfields gets ``absent_list`` only when ``fill`` is True (the show action), and is left out otherwise.
     """
     for field, node in plan.items():
         value = record.get(field)
         if value is None:
-            record[field] = absent_list if node["children"] else None
+            if not node["children"]:
+                record[field] = None
+            elif fill:
+                record[field] = absent_list
         elif node["children"]:
             record[field] = _translate_nested(value, node, translation_dict)
         elif isinstance(value, List):

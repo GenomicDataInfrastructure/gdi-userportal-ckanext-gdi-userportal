@@ -43,7 +43,11 @@ def _dataset_type(data_dict):
 
 
 def without_blank_values(data_dict):
-    """The dataset without its empty schema fields; as it came when that cannot be done (a save is never stopped)."""
+    """The dataset without its empty schema fields; as it came when that cannot be done (a save is never stopped).
+
+    The unpruned dataset is saved with its empty values, which is the trade-off this is documented to make; it is
+    logged at ERROR with the dataset, so that the ``clean-blank-values`` command can clean it up later.
+    """
     try:
         dataset_type = _dataset_type(data_dict)
         schema = schema_access.dataset_schema(dataset_type)
@@ -55,7 +59,10 @@ def without_blank_values(data_dict):
             core_resource_fields(),
         )
     except Exception:  # noqa: BLE001 - a dataset with empty values is better than one that cannot be saved
-        log.warning("Could not leave the empty values out of a dataset", exc_info=True)
+        log.exception(
+            "Saved dataset %r with its empty values: they could not be left out",
+            data_dict.get("id") or data_dict.get("name"),
+        )
         return data_dict
 
 

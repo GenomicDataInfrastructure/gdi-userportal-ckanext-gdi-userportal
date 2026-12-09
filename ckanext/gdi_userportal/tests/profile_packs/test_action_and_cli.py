@@ -14,6 +14,7 @@ Without CKAN the module is skipped. The prune command runs against SQLite.
 """
 
 import json
+import logging
 from types import SimpleNamespace
 from unittest import mock
 
@@ -126,6 +127,16 @@ def test_the_profile_of_the_harvest_source_is_the_one_that_applies():
     assert result["applicable_profiles"] == ["gdi_current"]
     assert (result["basis"], result["source_profile"]) == ("source", "gdi_current")
     assert set(result["profiles"]) == {"healthdcat_r8", "gdi_current"}  # the answer for every profile stays complete
+
+
+def test_a_source_whose_profile_is_not_enabled_leaves_the_action_nothing_to_check():
+    record = dataset(extras=[{"key": "harvest_source_id", "value": "s1"}])
+
+    with mock.patch.object(get_module, "_source_profiles", lambda ids: {"s1": "healthdcat_r8"}):
+        result, _ = run_action(record, {"ckanext.dcat.metadata_profiles": "gdi_current"}, {"id": "one"})
+
+    assert result["applicable_profiles"] == []
+    assert (result["basis"], result["source_profile"]) == ("source", "healthdcat_r8")
 
 
 def test_the_action_answers_for_every_enabled_profile_and_names_the_main_one():
@@ -250,6 +261,41 @@ def test_the_report_action_searches_with_a_copy_of_the_context():
     assert passed is not context  # package_search writes into the context it is given
 
 
+def test_the_report_action_caps_the_listed_items_and_says_so():
+    failing = [{"id": f"f{i}", "name": f"f{i}", "type": "dataset"} for i in range(3)]
+    toolkit = SimpleNamespace(
+        get_action=mock.MagicMock(return_value=lambda ctx, query: answering(failing)(query)),
+        check_access=mock.MagicMock(),
+        config=BOTH,
+        ValidationError=ValidationError,
+    )
+
+    with mock.patch.object(get_module, "toolkit", toolkit):
+        result = get_module.gdi_metadata_profile_conformance_report({"user": "u"}, {"max_items": 2})
+
+    section = result["profiles"]["healthdcat_r8"]["datasets"]
+    assert (section["checked"], section["non_conformant"], len(section["items"]), section["truncated"]) == (3, 3, 2, True)
+    assert (result["truncated"], result["max_items"]) == (True, 2)
+
+
+def test_the_report_action_lists_up_to_a_thousand_items_by_default():
+    assert get_module._report_max_items(None) == conformance_service.REPORT_MAX_ITEMS == 1000
+    assert get_module._report_max_items("") == 1000
+    assert get_module._report_max_items("250") == 250
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "lots", [], 1.5 + 0j])
+def test_the_report_action_rejects_a_max_items_that_is_not_a_whole_number_of_at_least_one(value):
+    with pytest.raises(ValidationError, match="max_items"):
+        run_report(BOTH, {"max_items": value})
+
+
+def test_the_report_action_asks_the_search_for_no_facets():
+    _, _, package_search = run_report(BOTH)
+
+    assert package_search.call_args_list and all(call.args[1]["facet"] == "false" for call in package_search.call_args_list)
+
+
 def test_the_report_action_can_be_limited_to_an_enabled_profile():
     result, _, _ = run_report(BOTH, {"profile": " gdi_current "})
 
@@ -268,26 +314,29 @@ def test_only_sysadmins_pass_the_report_auth_function():
     assert outcome["success"] is False
 
 
-def conformance_command(args, error=None):
-    """Run ``profiles conformance`` with the report action replaced; returns the result and the calls."""
+def answering(records):
+    """A package_search that answers the dataset query with ``records`` and the series query with nothing."""
+    return lambda query: {"count": len(records), "results": records} if query["fq"].endswith(":dataset") else {"count": 0, "results": []}
+
+
+def conformance_command(args, answer=search_result):
+    """Run ``profiles conformance`` over ``answer`` as the site user; returns the result and the search calls."""
     calls = []
 
     def get_action(name):
         if name == "get_site_user":
             return lambda context, data_dict: {"name": "site-user"}
-        assert name == "gdi_metadata_profile_conformance_report"
+        assert name == "package_search"
 
-        def report(context, data_dict):
-            calls.append((context, data_dict))
-            if error:
-                raise error
-            return conformance_service.conformance_report(
-                search_result, BOTH, data_dict.get("profile") and [data_dict["profile"]]
-            )
+        def search(context, query):
+            calls.append((context, query))
+            return answer(query)
 
-        return report
+        return search
 
-    with mock.patch("ckan.plugins.toolkit.get_action", get_action, create=True):
+    with mock.patch("ckan.plugins.toolkit.get_action", get_action, create=True), mock.patch(
+        "ckan.plugins.toolkit.check_access", mock.MagicMock(), create=True
+    ), mock.patch("ckan.plugins.toolkit.config", BOTH, create=True):
         result = CliRunner().invoke(cli.gdi_userportal, ["profiles", "conformance", *args])
     return result, calls
 
@@ -300,7 +349,7 @@ def test_the_command_prints_what_does_not_conform():
     assert "healthdcat_r8: 1 of 2 dataset(s) do not conform; 1 of 1 distribution(s) do not conform" in result.output
     assert "  one / " in result.output  # the distribution, under its dataset
     assert "gdi_current: all conform (2 dataset(s), 0 series, 1 distribution(s))" in result.output
-    assert calls == [({"user": "site-user"}, {})]
+    assert calls and all(context == {"user": "site-user"} for context, _ in calls)
 
 
 def test_the_command_can_print_json_for_one_profile():
@@ -310,20 +359,38 @@ def test_the_command_can_print_json_for_one_profile():
     profiles = json.loads(result.output)["profiles"]
     assert list(profiles) == ["gdi_current"]
     assert profiles["gdi_current"]["datasets"] == {"checked": 2, "non_conformant": 0, "items": []}
-    assert calls == [({"user": "site-user"}, {"profile": "gdi_current"})]
+    assert "truncated" not in json.loads(result.output)
+    assert calls and all(context == {"user": "site-user"} for context, _ in calls)
 
 
 def test_the_command_reports_a_profile_that_is_not_enabled_without_a_traceback():
-    error = ValidationError({"profile": ["Metadata profile 'x' is not enabled. Enabled: gdi_current"]})
-
-    result, _ = conformance_command(["--profile", "x"], error)
+    result, _ = conformance_command(["--profile", "x"])
 
     assert result.exit_code == 1
     assert "not enabled" in result.output
     assert "Traceback" not in result.output
 
 
+def test_the_command_lists_every_item_the_action_would_cap():
+    failing = [{"id": f"f{i}", "name": f"f{i}", "title": f"F{i}", "type": "dataset"} for i in range(3)]
+
+    with mock.patch.object(conformance_service, "REPORT_MAX_ITEMS", 2):  # the action would list two of the three
+        result, _ = conformance_command([], answering(failing))
+
+    assert result.exit_code == 0
+    assert all(f"  f{i}" in result.output for i in range(3))
+
+
 # --- the prune command -------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def fresh_table_cache():
+    from ckanext.gdi_userportal.profile_packs import prune as profile_prune
+
+    profile_prune.reset_table_cache()
+    yield
+    profile_prune.reset_table_cache()
 
 
 @pytest.fixture
@@ -409,13 +476,25 @@ def test_delete_with_nothing_to_prune_does_not_ask_or_touch_anything(db):
     rebuild.assert_not_called()
 
 
-def test_a_failed_reindex_is_reported_but_the_delete_stands(db):
-    result, _ = prune(db, ["--delete", "--yes"], rebuild=mock.MagicMock(side_effect=RuntimeError("solr down")))
+def test_a_failed_reindex_is_logged_and_fails_the_command_but_the_delete_stands(db, caplog):
+    with caplog.at_level(logging.ERROR, logger="ckanext.gdi_userportal.cli"):
+        result, _ = prune(db, ["--delete", "--yes"], rebuild=mock.MagicMock(side_effect=RuntimeError("solr down")))
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert keys(db) == ["guid", "related_resource"]
     assert "could not reindex ds-one: solr down" in result.output
     assert "ckan search-index rebuild" in result.output
+    assert "1 of 1 dataset(s) could not be reindexed: ds-one" in result.output
+    logged = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert any("ds-one" in record.getMessage() for record in logged)
+
+
+def test_a_reindex_that_works_for_every_dataset_exits_zero(db):
+    result, rebuild = prune(db, ["--delete", "--yes"])
+
+    assert result.exit_code == 0
+    assert "Reindexed 1 dataset(s)." in result.output
+    rebuild.assert_called_once_with(package_id="p1")
 
 
 def test_a_failed_delete_rolls_back_and_fails(db):
