@@ -452,8 +452,8 @@ class GdiUserPortalPlugin(plugins.SingletonPlugin):
         )
         data_dict = indexing.keep_one_value_all(data_dict, fields)
         if labels_missing:
-            # a vocab_* field (a dynamic field of solr/schema.xml): the datasets to reindex are the ones with it
-            data_dict["vocab_labels_missing"] = ["true"]
+            # not a vocab_* name: schema.xml copies vocab_* into the free text, which would make these datasets findable by "true"
+            data_dict["labels_missing"] = ["true"]
 
         return data_dict
 
