@@ -300,16 +300,49 @@ multiValued field"). `solr_schema.py` closes that:
 python3 -m ckanext.gdi_userportal.profile_packs.solr_schema sync --dataset-schema /srv/app/generated/dataset.yaml [--dry-run]
 ```
 
-A change of `type`, `multiValued`, `indexed` or `docValues` on a field the core already has changes how
-its values are indexed. Lucene rejects updates to such a field until the core is reindexed, so `sync`
-does not apply it by default: it prints the old and new value, names the field as a problem and exits 1,
-and the other changes are still applied. `--allow-replace` applies it and prints that a full reindex
-(`ckan search-index rebuild`) is needed. Other changes (`stored`, a default, `omitNorms`) are replaced at
-once. Every replace sends the whole definition of the field from `schema.xml`, so nothing is reset.
+**One request, and again when another replica got in first.** `sync` reads the core, plans, and sends every
+command in one Schema API request. Solr applies a request all or none and reloads the core once, so a failure
+leaves the core as it was. Solr answers 400 when another replica added the same field first, and does not answer
+(or answers 5xx) while it reloads: `sync` then reads and plans again, up to 8 times, with a short random pause.
+A request that Solr refuses with nothing changed in between is not tried again. Replicas that start together, one
+after another (a rolling update) or restart therefore converge on the same schema without deleting anything, and a
+run on a core that is already right sends nothing. `--dry-run` shows the plan of one read and sends nothing.
 
-Documents indexed before a change keep their old index: reindex (`ckan search-index rebuild`) after the
-sync reports changes. A field type that the core lacks is reported, not added: recreate the core.
-Fields the plugin builds itself while indexing stay hand-declared in `schema.xml`, and the check above keeps them in line with the plugin.
+**What needs a reindex.** A change of `type`, `multiValued`, `indexed` or `docValues` on a field changes how its
+values are indexed, and Lucene rejects updates to the field until the index is cleared and the core reloaded. That
+also holds for a field the core has no definition of yet but indexes through a dynamic field now, mostly the
+catch-all `*` (a boolean `trusted_data_holder` over the string `*`). `sync` applies such a change only when no
+document in the core holds a value of the field (a core without documents, a field that was never indexed); it
+asks Solr once per such field, and reloads the core after the request. Otherwise it does not apply it: it prints the
+old and new value, names the field as a problem and exits 2, and applies the other changes. `--allow-replace`
+applies it and prints the sequence to run; other changes (`stored`, a default, `omitNorms`) are replaced at once.
+Every replace sends the whole definition of the field from `schema.xml`, so nothing is reset.
+
+```
+ckan search-index clear                      # search is empty from here until the rebuild ends
+python3 -m ckanext.gdi_userportal.profile_packs.solr_schema reload --solr-url "$CKAN_SOLR_URL"
+ckan search-index rebuild
+```
+
+`reload` is the CoreAdmin `RELOAD` of the core the URL names, so no hand-written `curl` is needed. The clear is only
+needed for a change that needed a reindex; the rebuild alone brings datasets indexed before a change that did not.
+
+**Exit codes of `sync`**, for a start script:
+
+| Code | Meaning | A start script should |
+|---|---|---|
+| 0 | The core has the wanted schema | go on |
+| 1 | The core could not be read or changed: Solr does not answer, refuses the request after the retries, a URL with a user name or password | warn and go on |
+| 2 | A change that needs `--allow-replace` and a reindex was refused; indexing works as it is | warn and go on |
+| 3 | Indexing breaks until it is fixed: a field that has to hold a list is single valued in the core, or the core lacks a field type | stop |
+
+The last line of a run is `solr-schema: summary: added=N replaced=N refused=N exit=N`, to find in the container logs.
+A field type that the core lacks is reported, not added: recreate the core from the Solr image. Fields the plugin
+builds itself while indexing stay hand-declared in `schema.xml`, and the check above keeps them in line with the plugin.
+
+**Replicas.** What is safe at every start: `sync` without flags (additive, one request, retried). What an operator
+runs once: a replace (`--allow-replace`, then the sequence above). A change of the profile set is a recreate of the
+deployment, not a rolling update: replicas on different profile sets add each other's fields but never remove them.
 
 ## Running it
 

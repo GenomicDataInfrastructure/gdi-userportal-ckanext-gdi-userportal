@@ -10,6 +10,7 @@ field that rejects its values, so a pack change cannot ship a schema.xml that is
 """
 
 import io
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -242,7 +243,7 @@ def test_a_plan_applied_to_the_core_leaves_nothing_to_plan(solr, base, generator
         copy_fields=list(base.copy_fields),
         field_types=set(base.field_types),
     )
-    commands, problems = solr.plan(wanted, live)
+    commands, problems = solr.plan(wanted, live, unused=lambda name: True)
     assert problems == [] and commands
 
     for command, spec in commands:
@@ -251,7 +252,7 @@ def test_a_plan_applied_to_the_core_leaves_nothing_to_plan(solr, base, generator
         else:
             group = live.dynamic_fields if "dynamic" in command else live.fields
             group[spec["name"]] = solr_style(spec)
-    assert solr.plan(wanted, live) == ([], [])
+    assert solr.plan(wanted, live, unused=lambda name: True) == ([], [])
 
 
 def test_a_replace_sends_the_whole_definition_of_the_field(solr, base):
@@ -338,10 +339,11 @@ def test_sync_without_the_flag_exits_non_zero_and_applies_nothing_for_the_type_c
     applied = []
     monkeypatch.setattr(solr, "wait_for_solr", lambda url, seconds: True)
     monkeypatch.setattr(solr, "read_live_schema", lambda url: live)
+    monkeypatch.setattr(solr, "document_count", lambda url, query="*:*": 1)
     monkeypatch.setattr(solr, "apply_commands", lambda url, commands: applied.extend(commands))
 
     code = solr.main(["sync", "--dataset-schema", str(dataset), "--schema-xml", str(schema_xml), "--solr-url", "http://solr", "--wait", "0"])
-    assert code == 1 and applied == []
+    assert code == 2 and applied == []
 
     code = solr.main(["sync", "--dataset-schema", str(dataset), "--schema-xml", str(schema_xml), "--solr-url", "http://solr", "--wait", "0", "--allow-replace"])
     assert code == 0 and [command for command, _ in applied] == ["replace-field"]
@@ -356,6 +358,7 @@ def _run_sync(solr, monkeypatch, tmp_path, live, *extra):
     live.field_types = {"string", "long"}
     monkeypatch.setattr(solr, "wait_for_solr", lambda url, seconds: True)
     monkeypatch.setattr(solr, "read_live_schema", lambda url: live)
+    monkeypatch.setattr(solr, "document_count", lambda url, query="*:*": 1)
     monkeypatch.setattr(solr, "apply_commands", lambda url, commands: None)
     return solr.main(["sync", "--dataset-schema", str(dataset), "--schema-xml", str(schema_xml),
                       "--solr-url", "http://solr", "--wait", "0", *extra])
@@ -367,7 +370,7 @@ def test_sync_does_not_say_the_core_is_in_sync_when_a_change_was_refused(solr, m
     code = _run_sync(solr, monkeypatch, tmp_path, live)
 
     out = capsys.readouterr()
-    assert code == 1
+    assert code == 2
     assert "already has the wanted schema" not in out.out
     assert "the core is not in sync" in out.out
 
@@ -434,7 +437,7 @@ def test_a_core_made_from_schema_xml_only_lacks_the_derived_fields(solr, base, g
         copy_fields=list(base.copy_fields),
         field_types=set(base.field_types),
     )
-    commands, problems = solr.plan(wanted, live)
+    commands, problems = solr.plan(wanted, live, unused=lambda name: True)
 
     assert problems == []
     assert {command for command, _ in commands} == {"add-field"}
@@ -494,25 +497,56 @@ def fake_clock(solr, monkeypatch, instants):
 THREE = [("add-field", spec("a")), ("add-field", spec("b")), ("add-field", spec("c"))]
 
 
-def test_a_400_on_the_second_of_three_commands_stops_and_says_one_applied(solr, monkeypatch):
-    sent = scripted(solr, monkeypatch, [OK, http_error(solr, 400, b"bad field"), OK])
+def test_all_commands_go_in_one_request_in_order_with_the_repeated_key(solr, monkeypatch):
+    sent = scripted(solr, monkeypatch, [OK])
 
-    with pytest.raises(solr.SolrSchemaError, match="applied 1 of 3 commands") as caught:
+    solr.apply_commands("http://solr/ckan", THREE + [("add-copy-field", {"source": "a", "dest": "text"})])
+
+    assert len(sent) == 1 and sent[0].full_url == "http://solr/ckan/schema"
+    body = sent[0].data.decode()
+    assert [body.index('"name": "%s"' % name) for name in "abc"] == sorted(body.index('"name": "%s"' % name) for name in "abc")
+    assert body.count('"add-field"') == 3 and body.index('"add-copy-field"') > body.index('"name": "c"')
+    pairs = json.loads(body, object_pairs_hook=lambda pairs: pairs)
+    assert [key for key, _ in pairs] == ["add-field", "add-field", "add-field", "add-copy-field"]
+
+
+def test_a_400_is_a_conflict_that_says_none_was_applied_and_gives_the_reason_of_solr(solr, monkeypatch):
+    body = b'{"responseHeader": {"status": 400}, "error": {"msg": "Field \'b\' already exists.", "code": 400}}'
+    sent = scripted(solr, monkeypatch, [http_error(solr, 400, body)])
+
+    with pytest.raises(solr.SolrConflict, match="none of the 3 commands was applied") as caught:
         solr.apply_commands("http://solr/ckan", THREE)
 
-    assert len(sent) == 2
-    assert "failed on" in str(caught.value) and "add-field" in str(caught.value) and "bad field" in str(caught.value)
+    assert len(sent) == 1
+    assert "Field 'b' already exists." in str(caught.value) and "add-field a, add-field b, add-field c" in str(caught.value)
     assert isinstance(caught.value.__cause__.__cause__, solr.urllib.error.HTTPError)
 
 
-def test_a_connection_error_mid_sync_is_a_sync_error_that_chains_the_cause(solr, monkeypatch):
-    refused = solr.urllib.error.URLError("connection refused")
-    scripted(solr, monkeypatch, [OK, refused])
+def test_the_reason_of_solr_is_not_cut_at_300_characters(solr, monkeypatch):
+    long_reason = "x" * 1500
+    scripted(solr, monkeypatch, [http_error(solr, 400, json.dumps({"error": {"msg": long_reason}}).encode())])
 
-    with pytest.raises(solr.SolrSchemaError, match="applied 1 of 3 commands") as caught:
+    with pytest.raises(solr.SolrSchemaError) as caught:
+        solr.apply_commands("http://solr/ckan", THREE[:1])
+
+    assert long_reason in str(caught.value)
+
+
+@pytest.mark.parametrize("answer", [500, 503])
+def test_a_5xx_is_unavailable_not_a_conflict(solr, monkeypatch, answer):
+    scripted(solr, monkeypatch, [http_error(solr, answer, b"reloading")])
+
+    with pytest.raises(solr.SolrUnavailable):
+        solr.apply_commands("http://solr/ckan", THREE[:1])
+
+
+def test_a_connection_error_is_unavailable_and_chains_the_cause(solr, monkeypatch):
+    refused = solr.urllib.error.URLError("connection refused")
+    scripted(solr, monkeypatch, [refused])
+
+    with pytest.raises(solr.SolrUnavailable, match="connection refused") as caught:
         solr.apply_commands("http://solr/ckan", THREE)
 
-    assert "connection refused" in str(caught.value)
     assert caught.value.__cause__.__cause__ is refused
 
 
@@ -522,24 +556,7 @@ def test_a_non_json_200_is_a_sync_error_not_a_traceback(solr, monkeypatch):
     with pytest.raises(solr.SolrSchemaError, match="not JSON") as caught:
         solr.apply_commands("http://solr/ckan", THREE[:1])
 
-    assert "applied 0 of 1 commands" in str(caught.value)
-
-
-def test_main_exits_1_and_says_how_many_commands_were_applied(solr, monkeypatch, tmp_path, capsys):
-    dataset = tmp_path / "dataset.yaml"
-    dataset.write_text("dataset_fields:\n- field_name: a\n- field_name: b\n- field_name: c\n", encoding="utf-8")
-    schema_xml = tmp_path / "schema.xml"
-    schema_xml.write_text('<schema name="t"><fieldType name="string" class="x"/>'
-                          '<field name="id" type="string" indexed="true" stored="true"/></schema>', encoding="utf-8")
-    monkeypatch.setattr(solr, "wait_for_solr", lambda url, seconds: None)
-    monkeypatch.setattr(solr, "read_live_schema", lambda url: live_schema(solr, id=spec("id")))
-    scripted(solr, monkeypatch, [OK, http_error(solr, 400, b"nope"), OK])
-
-    code = solr.main(["sync", "--dataset-schema", str(dataset), "--schema-xml", str(schema_xml),
-                      "--solr-url", "http://solr/ckan", "--wait", "0"])
-
-    assert code == 1
-    assert "applied 1 of 3 commands" in capsys.readouterr().err
+    assert "none of the 1 commands was applied" in str(caught.value)
 
 
 def test_wait_for_solr_fails_fast_on_a_404_and_names_the_status(solr, monkeypatch):
@@ -577,3 +594,57 @@ def test_wait_for_solr_reports_the_last_error_when_the_window_closes(solr, monke
 
     with pytest.raises(solr.SolrSchemaError, match="does not answer.*500"):
         solr.wait_for_solr("http://solr/ckan", 0)
+
+
+def test_a_takeover_is_described_with_the_dynamic_field_and_what_changes(solr):
+    live = solr.SolrSchema(
+        dynamic_fields={"*": {"name": "*", "type": "string", "indexed": True, "stored": False}},
+        field_types={"string", "boolean"},
+    )
+    changing = ("add-field", {"name": "t", "type": "boolean", "indexed": True, "stored": False})
+    same = ("add-field", {"name": "s", "type": "string", "indexed": True, "stored": False})
+
+    assert solr.describe(changing, live) == (
+        "add-field t (takes over from the dynamic field *: type string -> boolean; full reindex needed)"
+    )
+    assert solr.describe(same, live) == "add-field s (takes over from the dynamic field *)"
+
+
+def test_a_field_that_the_catch_all_indexes_is_refused_when_documents_hold_it_and_added_when_none_does(solr):
+    live = solr.SolrSchema(
+        dynamic_fields={"*": {"name": "*", "type": "string", "indexed": True, "stored": False}},
+        field_types={"string", "boolean"},
+    )
+    wanted = solr.SolrSchema(fields={"t": spec("t", type="boolean")}, field_types={"string", "boolean"})
+    wanted.fields["t"]["type"] = "boolean"
+
+    refused, problems = solr.plan(wanted, live, unused=lambda name: False)
+    added, none = solr.plan(wanted, live, unused=lambda name: True)
+
+    assert refused == [] and len(problems) == 1 and problems[0].severity == solr.EXIT_REFUSED
+    assert [command for command, _ in added] == ["add-field"] and none == []
+    assert solr.plan(wanted, live, allow_replace=True)[0] == added
+
+
+def test_a_longer_dynamic_field_serves_a_name_before_the_catch_all(solr):
+    patterns = {"*": spec("*"), "vocab_*": spec("vocab_*"), "*_ts": spec("*_ts")}
+
+    assert solr.serving_dynamic_field("vocab_theme", patterns) == "vocab_*"
+    assert solr.serving_dynamic_field("indexed_ts", patterns) == "*_ts"
+    assert solr.serving_dynamic_field("anything", patterns) == "*"
+    assert solr.serving_dynamic_field("anything", {"vocab_*": spec("vocab_*")}) is None
+
+
+def test_a_single_valued_field_that_must_hold_a_list_is_a_problem_that_breaks_indexing(solr):
+    wanted = solr.SolrSchema(fields={"a": spec("a", multiValued=True)}, field_types={"string"})
+    live = live_schema(solr, a=spec("a"))
+
+    problems = solr.plan(wanted, live)[1]
+
+    assert len(problems) == 1 and problems[0].severity == solr.EXIT_BREAKS
+
+
+def test_a_missing_field_type_is_a_problem_that_breaks_indexing(solr):
+    wanted = solr.SolrSchema(fields={"a": {"name": "a", "type": "text_ngram"}}, field_types={"text_ngram"})
+
+    assert solr.plan(wanted, live_schema(solr))[1][0].severity == solr.EXIT_BREAKS

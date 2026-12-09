@@ -5,7 +5,8 @@
 """
 The Solr schema that follows the generated dataset schema: ``derive_fields`` makes a Solr field of
 every dataset field that ``schema.xml`` does not declare, ``sync`` applies the difference to the
-running core through the Solr Schema API (it never deletes a field), and ``check`` is the drift test.
+running core through the Solr Schema API (it never deletes a field), ``check`` is the drift test and ``reload`` reloads
+the core after a change that needed a reindex.
 The rules, including the ``solr`` key that overrides a derived field, are in ``README.md``, section
 "Solr schema".
 
@@ -20,9 +21,11 @@ import argparse
 import dataclasses
 import json
 import os
+import random
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -65,8 +68,37 @@ ATTRIBUTES = {"type": None, "multiValued": False, "indexed": True, "stored": Tru
 REINDEX_ATTRIBUTES = ("type", "multiValued", "indexed", "docValues")
 
 
+# The exit codes of ``sync``: what a container start script can decide on.
+EXIT_OK = 0
+EXIT_NO_SYNC = 1  # the core could not be read or changed (Solr unreachable, refused the batch after the retries)
+EXIT_REFUSED = 2  # a change that needs --allow-replace and a reindex was refused; indexing works as it is
+EXIT_BREAKS = 3  # indexing breaks until it is fixed: a field that has to hold a list is single valued, or a type is missing
+
+# How often ``sync`` reads, plans and posts again after another replica changed the schema or Solr did not answer.
+SYNC_ATTEMPTS = 8
+
+
 class SolrSchemaError(Exception):
     pass
+
+
+class SolrConflict(SolrSchemaError):
+    """Solr answered 400 to a batch: it is invalid, or another replica changed the schema first."""
+
+
+class SolrUnavailable(SolrSchemaError):
+    """Solr did not answer, or answered 5xx (a core reload by another replica looks like this)."""
+
+
+class Problem(str):
+    """A change that was not applied, and the exit code class it counts for."""
+
+    severity: int
+
+    def __new__(cls, text: str, severity: int = EXIT_REFUSED):
+        problem = super().__new__(cls, text)
+        problem.severity = severity
+        return problem
 
 
 @dataclasses.dataclass
@@ -126,6 +158,19 @@ def matching_dynamic_field(name: str, dynamic_fields: Iterable[str]) -> Optional
         ):
             return pattern
     return None
+
+
+def serving_dynamic_field(name: str, dynamic_fields: Iterable[str]) -> Optional[str]:
+    """The dynamic field Solr applies to a field name that has no field of its own: the longest matching pattern,
+    the catch-all included."""
+    matching = [
+        pattern
+        for pattern in dynamic_fields
+        if pattern == CATCH_ALL
+        or (pattern.startswith("*") and name.endswith(pattern[1:]))
+        or (pattern.endswith("*") and name.startswith(pattern[:-1]))
+    ]
+    return max(matching, key=len) if matching else None
 
 
 def flattened_field_names() -> List[str]:
@@ -245,37 +290,78 @@ def _show(value) -> str:
     return str(value)
 
 
-def _field_command(kind: str, spec: dict, live_spec: Optional[dict], allow_replace: bool) -> Tuple[Optional[Command], Optional[str]]:
-    """The command for one field or dynamic field, or the problem that keeps it from being applied."""
+def _severity(changes: List[Tuple[str, object, object]]) -> int:
+    """A field that has to hold a list but is single valued breaks indexing; any other refused change does not."""
+    if any(key == "multiValued" and old is False and new is True for key, old, new in changes):
+        return EXIT_BREAKS
+    return EXIT_REFUSED
+
+
+def _field_command(
+    kind: str,
+    spec: dict,
+    live_spec: Optional[dict],
+    allow_replace: bool,
+    serving: Optional[dict] = None,
+    unused=None,
+) -> Tuple[Optional[Command], Optional[Problem]]:
+    """
+    The command for one field or dynamic field, or the problem that keeps it from being applied.
+
+    ``serving`` is the live dynamic field that indexes a field the core has no definition of yet. Adding the field
+    changes how its values are indexed when that differs, and Lucene rejects updates to a field whose index
+    structure changed until the core is reloaded, so it is a change that needs a reindex like a replace.
+
+    ``unused(name)`` says that no document holds a value of the field: nothing is indexed under the old definition,
+    so the change needs no reindex (the core is reloaded after it, see ``sync``).
+    """
     if live_spec is None:
+        changes = _changes(spec, serving) if serving is not None else []
+        if _needs_reindex(changes) and not (allow_replace or (unused is not None and unused(spec["name"]))):
+            return None, Problem(
+                "%s %s: the core indexes it as the dynamic field %s now and %s needs a full reindex (clear the "
+                "index, reload the core, ckan search-index rebuild), so it is not added; run with --allow-replace "
+                "to add it and reindex" % (kind, spec["name"], serving["name"], _format_changes(changes)),
+                _severity(changes),
+            )
         return ("add-" + kind, spec), None
     changes = _changes(spec, live_spec)
     if not changes:
         return None, None
-    if _needs_reindex(changes) and not allow_replace:
-        return None, (
+    if (
+        _needs_reindex(changes)
+        and not (allow_replace or (kind == "field" and unused is not None and unused(spec["name"])))
+    ):
+        return None, Problem(
             "%s %s: %s needs a full reindex (ckan search-index rebuild), so it is not applied; "
-            "run with --allow-replace to apply it and reindex" % (kind, spec["name"], _format_changes(changes))
+            "run with --allow-replace to apply it and reindex" % (kind, spec["name"], _format_changes(changes)),
+            _severity(changes),
         )
     return ("replace-" + kind, spec), None
 
 
-def plan(wanted: SolrSchema, live: SolrSchema, allow_replace: bool = False) -> Tuple[List[Command], List[str]]:
+def plan(
+    wanted: SolrSchema, live: SolrSchema, allow_replace: bool = False, unused=None
+) -> Tuple[List[Command], List[Problem]]:
     """
     The Schema API commands that bring the core to the wanted schema, and the problems that need more.
 
     A field whose type, multiValued, indexed or docValues differ from the live field needs a reindex, so it
-    is a problem unless ``allow_replace`` says the reindex will follow. Other differences are replaced at once.
+    is a problem unless ``allow_replace`` says the reindex will follow, or ``unused(name)`` says that no document
+    holds a value of the field. Other differences are replaced at once.
     """
     commands: List[Command] = []
-    problems: List[str] = []
+    problems: List[Problem] = []
 
     missing_types = sorted(
         {spec["type"] for spec in [*wanted.fields.values(), *wanted.dynamic_fields.values()]} - live.field_types
     )
     for field_type in missing_types:
         problems.append(
-            "the running core has no field type '%s': recreate the core from the Solr image" % field_type
+            Problem(
+                "the running core has no field type '%s': recreate the core from the Solr image" % field_type,
+                EXIT_BREAKS,
+            )
         )
 
     for kind, wanted_group, live_group in (
@@ -285,7 +371,11 @@ def plan(wanted: SolrSchema, live: SolrSchema, allow_replace: bool = False) -> T
         for name, spec in wanted_group.items():
             if spec["type"] in missing_types:
                 continue
-            command, problem = _field_command(kind, spec, live_group.get(name), allow_replace)
+            serving = None
+            if kind == "field" and name not in live_group:
+                pattern = serving_dynamic_field(name, live.dynamic_fields)
+                serving = live.dynamic_fields[pattern] if pattern else None
+            command, problem = _field_command(kind, spec, live_group.get(name), allow_replace, serving, unused)
             if command:
                 commands.append(command)
             if problem:
@@ -321,7 +411,21 @@ def read_live_schema(solr_url: str) -> SolrSchema:
 
 
 def _text(raw: bytes) -> str:
-    return raw[:300].decode("utf-8", "replace")
+    """What Solr said, for an error message: the ``msg`` of its JSON error, else the start of the body."""
+    text = raw.decode("utf-8", "replace")
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return text[:2000]
+    if isinstance(body, dict):
+        messages = []
+        if isinstance(body.get("error"), dict) and body["error"].get("msg"):
+            messages.append(str(body["error"]["msg"]))
+        for entry in body.get("errors") or []:
+            messages += [str(message) for message in (entry.get("errorMessages") or []) if isinstance(entry, dict)]
+        if messages:
+            return "; ".join(messages)[:2000]
+    return text[:2000]
 
 
 def _reason(error: BaseException) -> str:
@@ -332,45 +436,100 @@ def _reason(error: BaseException) -> str:
     return str(error)
 
 
-def _post(url: str, command: str, spec: dict) -> None:
-    """Send one Schema API command. Every failure is a SolrSchemaError that chains the original error."""
-    request = urllib.request.Request(
-        url, data=json.dumps({command: spec}).encode("utf-8"), headers={"Content-Type": "application/json"}
-    )
+def batch_body(commands: Iterable[Command]) -> bytes:
+    """
+    The body of one Schema API request that holds every command, in order.
+
+    The body repeats a key (``"add-field"`` once per field), which a Python dict cannot hold, so it is written by
+    hand. Solr applies the commands in order and all or none, and reloads the core once.
+    """
+    members = ["%s: %s" % (json.dumps(command), json.dumps(spec)) for command, spec in commands]
+    return ("{" + ", ".join(members) + "}").encode("utf-8")
+
+
+def _post(url: str, body: bytes) -> None:
+    """Send one Schema API request. Every failure is a SolrSchemaError that chains the original error."""
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             raw = response.read()
     except urllib.error.HTTPError as error:
-        raise SolrSchemaError("HTTP %s %s: %s" % (error.code, error.reason, _text(error.read()))) from error
+        text = "HTTP %s %s: %s" % (error.code, error.reason, _text(error.read()))
+        if error.code >= 500:
+            raise SolrUnavailable(text) from error
+        if error.code == 400:
+            raise SolrConflict(text) from error
+        raise SolrSchemaError(text) from error
     except OSError as error:
-        raise SolrSchemaError("no answer: %s" % _reason(error)) from error
+        raise SolrUnavailable("no answer: %s" % _reason(error)) from error
     try:
         body = json.loads(raw)
     except ValueError as error:
         raise SolrSchemaError("the answer is not JSON: %s" % _text(raw)) from error
     if not isinstance(body, dict):
         raise SolrSchemaError("the answer is not a JSON object: %s" % _text(raw))
-    if body.get("errors"):
-        raise SolrSchemaError("Solr reports errors: %s" % body["errors"])
+    if body.get("errors") or body.get("error"):
+        raise SolrConflict("Solr reports errors: %s" % _text(raw))
 
 
 def apply_commands(solr_url: str, commands: Iterable[Command]) -> None:
     """
-    Send the commands in order and stop at the first failure.
+    Send the commands in one request, in order.
 
-    The error says how many commands were applied before it, and which one failed; the ones
-    before it stay applied, so a rerun of sync plans only the rest.
+    Solr applies them all or none, so a failure leaves the core as it was; the error names the commands.
     """
-    url = solr_url.rstrip("/") + "/schema"
     commands = list(commands)
-    for index, (command, spec) in enumerate(commands):
-        try:
-            _post(url, command, spec)
-        except SolrSchemaError as error:
-            raise SolrSchemaError(
-                "applied %d of %d commands; failed on %s: %s"
-                % (index, len(commands), json.dumps({command: spec}), error)
-            ) from error
+    try:
+        _post(solr_url.rstrip("/") + "/schema", batch_body(commands))
+    except SolrSchemaError as error:
+        raise type(error)(
+            "none of the %d commands was applied: %s (commands: %s)"
+            % (len(commands), error, ", ".join(command + " " + str(spec.get("name", spec.get("source", ""))) for command, spec in commands))
+        ) from error
+
+
+def reload_url(solr_url: str) -> str:
+    """The CoreAdmin request that reloads the core ``solr_url`` points at (the last segment of its path)."""
+    parts = urllib.parse.urlsplit(solr_url.rstrip("/"))
+    path, _, core = parts.path.rpartition("/")
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, path + "/admin/cores", urllib.parse.urlencode({"action": "RELOAD", "core": core}), "")
+    )
+
+
+def reload_core(solr_url: str) -> None:
+    """Reload the core, so Lucene forgets the index structure of the fields that changed."""
+    try:
+        body = _get(reload_url(solr_url))
+    except (OSError, ValueError) as error:
+        raise SolrSchemaError("cannot reload the core with %s: %s" % (reload_url(solr_url), _reason(error))) from error
+    if body.get("responseHeader", {}).get("status", 0) != 0:
+        raise SolrSchemaError("Solr did not reload the core: %s" % _text(json.dumps(body).encode("utf-8")))
+
+
+def document_count(solr_url: str, query: str = "*:*") -> Optional[int]:
+    """The number of documents that match ``query`` in the core, None when Solr cannot tell."""
+    url = solr_url.rstrip("/") + "/select?" + urllib.parse.urlencode({"q": query, "rows": 0, "wt": "json"})
+    try:
+        return int(_get(url)["response"]["numFound"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def unused_field_check(solr_url: str):
+    """A function that says whether no document in the core holds a value of a field. One query per field, and
+    one for the whole core first: in a core without documents every field is unused. Unknown counts as used."""
+    empty = document_count(solr_url) == 0
+    answers: Dict[str, bool] = {}
+
+    def unused(name: str) -> bool:
+        if empty:
+            return True
+        if name not in answers:
+            answers[name] = document_count(solr_url, "%s:[* TO *]" % name) == 0
+        return answers[name]
+
+    return unused
 
 
 def wait_for_solr(solr_url: str, seconds: int) -> None:
@@ -399,16 +558,23 @@ def wait_for_solr(solr_url: str, seconds: int) -> None:
 
 
 def _live_spec(command: Command, live: Optional[SolrSchema]) -> dict:
-    """The live definition that a replace or add command is about; empty when the core has none."""
+    """The live definition a command is about: the field of that name, or for a field the core has no definition of
+    the dynamic field that indexes it now. Empty when there is none."""
     name, spec = command
     if live is None:
         return {}
-    group = live.dynamic_fields if "dynamic" in name else live.fields
-    return group.get(spec["name"], {})
+    if "dynamic" in name:
+        return live.dynamic_fields.get(spec["name"], {})
+    if spec["name"] in live.fields:
+        return live.fields[spec["name"]]
+    pattern = serving_dynamic_field(spec["name"], live.dynamic_fields)
+    return live.dynamic_fields[pattern] if pattern else {}
 
 
 def _reindex_needed(command: Command, live: Optional[SolrSchema]) -> bool:
-    return command[0].startswith("replace-") and _needs_reindex(_changes(command[1], _live_spec(command, live)))
+    if command[0].endswith("copy-field") or not _live_spec(command, live):
+        return False
+    return _needs_reindex(_changes(command[1], _live_spec(command, live)))
 
 
 def describe(command: Command, live: Optional[SolrSchema] = None) -> str:
@@ -416,12 +582,86 @@ def describe(command: Command, live: Optional[SolrSchema] = None) -> str:
     name, spec = command
     if name.endswith("copy-field"):
         return "%s %s -> %s" % (name, spec["source"], spec["dest"])
-    if name.startswith("replace-"):
-        changes = _changes(spec, _live_spec(command, live))
+    current = _live_spec(command, live)
+    if name.startswith("replace-") or (name == "add-field" and current):
+        changes = _changes(spec, current)
         reindex = "; full reindex needed" if _needs_reindex(changes) else ""
+        if name == "add-field":
+            detail = ": %s%s" % (_format_changes(changes), reindex) if changes else ""
+            return "add-field %s (takes over from the dynamic field %s%s)" % (spec["name"], current.get("name"), detail)
         return "%s %s (%s%s)" % (name, spec["name"], _format_changes(changes), reindex)
     flags = ", ".join("%s=%s" % (key, spec[key]) for key in ("type", "multiValued", "indexed", "stored") if key in spec)
     return "%s %s (%s)" % (name, spec["name"], flags)
+
+
+@dataclasses.dataclass
+class SyncResult:
+    """What ``sync`` did: the commands it applied (planned against ``live``), what it refused, and how."""
+
+    applied: List[Command] = dataclasses.field(default_factory=list)
+    problems: List[Problem] = dataclasses.field(default_factory=list)
+    live: Optional[SolrSchema] = None
+    attempts: int = 1
+    reloaded: bool = False
+
+    @property
+    def reindex_needed(self) -> bool:
+        return any(_reindex_needed(command, self.live) for command in self.applied)
+
+
+def _pause() -> None:
+    """Between two attempts: another replica is changing the schema, so wait a random moment, not in step with it."""
+    time.sleep(random.uniform(0.05, 0.4))
+
+
+def sync(
+    solr_url: str,
+    wanted: SolrSchema,
+    allow_replace: bool = False,
+    attempts: int = SYNC_ATTEMPTS,
+    pause=_pause,
+) -> SyncResult:
+    """
+    Bring the core to the wanted schema with one request, and again when another replica got in first.
+
+    Reads the live schema, plans, and sends the commands as one batch. Solr answers 400 when the batch no longer
+    fits (another replica added the same field), and does not answer (or answers 5xx) while it reloads: both read,
+    plan and send again, up to ``attempts`` times. A batch that fails twice with nothing else changed is not a
+    race and fails at once. A change that needs a reindex of a field no document holds (a core without documents, a
+    field that was never indexed) is applied without ``allow_replace`` and the core is reloaded after it.
+    """
+    last_error: Optional[SolrSchemaError] = None
+    failed_batch = None
+    for attempt in range(1, attempts + 1):
+        try:
+            live = read_live_schema(solr_url)
+        except (OSError, ValueError) as error:
+            last_error, failed_batch = SolrUnavailable("cannot read the schema of the core: %s" % _reason(error)), None
+        else:
+            commands, problems = plan(wanted, live, allow_replace, unused_field_check(solr_url))
+            if not commands:
+                return SyncResult([], problems, live, attempt)
+            if commands == failed_batch:
+                # the same batch again, and nobody changed the core in between: Solr refuses it, it is not a race
+                raise SolrSchemaError(str(last_error)) from last_error
+            try:
+                apply_commands(solr_url, commands)
+            except SolrConflict as error:
+                last_error, failed_batch = error, commands
+            except SolrUnavailable as error:
+                last_error, failed_batch = error, None
+            else:
+                result = SyncResult(commands, problems, live, attempt)
+                if result.reindex_needed and not allow_replace:
+                    try:
+                        reload_core(solr_url)
+                    except SolrSchemaError as error:
+                        raise SolrSchemaError("the changes were applied, but %s" % error) from error
+                    result.reloaded = True
+                return result
+        if attempt < attempts:
+            pause()
+    raise SolrSchemaError("gave up after %d attempts: %s" % (attempts, last_error)) from last_error
 
 
 # -- command line ---------------------------------------------------------------------------------
@@ -432,80 +672,153 @@ def _load_dataset_fields(path) -> List[dict]:
         return yaml.safe_load(handle)["dataset_fields"]
 
 
+def _warn(text: str) -> None:
+    print("solr-schema: " + text, file=sys.stderr)
+
+
+def _say(text: str) -> None:
+    print("solr-schema: " + text)
+
+
+def _exit_code(problems: Iterable[Problem]) -> int:
+    """The highest class among the problems; 0 without any."""
+    return max((getattr(problem, "severity", EXIT_REFUSED) for problem in problems), default=EXIT_OK)
+
+
+def _userinfo_problem(solr_url: str) -> Optional[str]:
+    parts = urllib.parse.urlsplit(solr_url)
+    if parts.username or parts.password:
+        return (
+            "the Solr URL holds a user name or password, which this tool does not send; "
+            "use a URL without them (%s)" % urllib.parse.urlunsplit((parts.scheme, parts.hostname or "", parts.path, "", ""))
+        )
+    return None
+
+
+def _rebuild_hint(solr_url: str) -> str:
+    return (
+        "a field changed type, multiValued, indexed or docValues: Lucene rejects updates to it until the index is "
+        "cleared and the core reloaded, and search is empty from the clear until the rebuild ends:\n"
+        "  1. ckan search-index clear\n"
+        "  2. python3 -m ckanext.gdi_userportal.profile_packs.solr_schema reload --solr-url %s\n"
+        "     (the same as: curl '%s')\n"
+        "  3. ckan search-index rebuild" % (solr_url, reload_url(solr_url))
+    )
+
+
+def _report(result: SyncResult, solr_url: str) -> int:
+    for problem in result.problems:
+        _warn(problem)
+    for command in result.applied:
+        _say(describe(command, result.live))
+    if result.attempts > 1:
+        _say("another replica changed the core meanwhile; converged after %d attempts" % result.attempts)
+    if not result.applied:
+        if result.problems:
+            _say(
+                "the core is not in sync: %d change(s) were refused above "
+                "(a changed type, multiValued, indexed or docValues needs --allow-replace and a reindex)"
+                % len(result.problems)
+            )
+        else:
+            _say("the core already has the wanted schema")
+    else:
+        _say("applied %d change(s) in one request" % len(result.applied))
+        if result.reloaded:
+            _say("no document holds the fields that changed their index structure, so there is nothing to reindex: the core was reloaded")
+        elif result.reindex_needed:
+            _warn(_rebuild_hint(solr_url))
+        else:
+            _say(
+                "datasets indexed before this change keep their old index until they are reindexed: "
+                "run 'ckan search-index rebuild'"
+            )
+        if result.problems:
+            _say("the core is not in sync: %d change(s) were refused above" % len(result.problems))
+    code = _exit_code(result.problems)
+    _say(
+        "summary: added=%d replaced=%d refused=%d exit=%d"
+        % (
+            sum(command.startswith("add-") for command, _ in result.applied),
+            sum(command.startswith("replace-") for command, _ in result.applied),
+            len(result.problems),
+            code,
+        )
+    )
+    return code
+
+
 def main(argv=None) -> int:
+    """
+    Exit codes of ``sync``: 0 the core has the wanted schema; 1 it could not be read or changed; 2 a change that
+    needs --allow-replace and a reindex was refused (indexing works as it is); 3 indexing breaks until it is fixed.
+    ``check`` and ``reload`` exit 0 or 1.
+    """
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("action", choices=["sync", "check"])
-    parser.add_argument("--dataset-schema", required=True, help="the generated dataset.yaml")
+    parser.add_argument("action", choices=["sync", "check", "reload"])
+    parser.add_argument("--dataset-schema", help="sync, check: the generated dataset.yaml")
     parser.add_argument("--schema-xml", default=str(DEFAULT_SCHEMA_XML))
     parser.add_argument("--solr-url", default=os.environ.get(ENV_SOLR_URL))
     parser.add_argument("--dry-run", action="store_true", help="sync: print the changes, apply nothing")
-    parser.add_argument("--wait", type=int, default=60, help="sync: seconds to wait for Solr to answer")
+    parser.add_argument("--wait", type=int, default=60, help="sync, reload: seconds to wait for Solr to answer")
     parser.add_argument(
         "--allow-replace",
         action="store_true",
         help="sync: also apply a change of type, multiValued, indexed or docValues to a field that exists; "
-        "it needs 'ckan search-index rebuild' afterwards",
+        "it needs the sequence 'ckan search-index clear', 'reload', 'ckan search-index rebuild' afterwards",
     )
     args = parser.parse_args(argv)
-
-    base = parse_schema_xml(args.schema_xml)
-    dataset_fields = _load_dataset_fields(args.dataset_schema)
+    if args.action != "reload" and not args.dataset_schema:
+        parser.error("--dataset-schema is required for %s" % args.action)
 
     if args.action == "check":
-        problems = check(base, dataset_fields)
+        problems = check(parse_schema_xml(args.schema_xml), _load_dataset_fields(args.dataset_schema))
         for problem in problems:
-            print("solr-schema: " + problem, file=sys.stderr)
+            _warn(problem)
         return 1 if problems else 0
 
     if not args.solr_url:
-        print("solr-schema: no Solr URL (%s or --solr-url)" % ENV_SOLR_URL, file=sys.stderr)
-        return 1
+        _warn("no Solr URL (%s or --solr-url)" % ENV_SOLR_URL)
+        return EXIT_NO_SYNC
+    if _userinfo_problem(args.solr_url):
+        _warn(_userinfo_problem(args.solr_url))
+        return EXIT_NO_SYNC
     try:
         wait_for_solr(args.solr_url, args.wait)
     except SolrSchemaError as error:
-        print("solr-schema: " + str(error), file=sys.stderr)
-        return 1
-    try:
-        live = read_live_schema(args.solr_url)
-    except (OSError, ValueError) as error:
-        print("solr-schema: cannot read the schema of the core: %s" % _reason(error), file=sys.stderr)
-        return 1
+        _warn(str(error))
+        return EXIT_NO_SYNC
 
-    commands, problems = plan(wanted_schema(base, dataset_fields), live, allow_replace=args.allow_replace)
-    for problem in problems:
-        print("solr-schema: " + problem, file=sys.stderr)
-    for command in commands:
-        print("solr-schema: " + describe(command, live))
-    if not commands:
-        if problems:
-            print(
-                "solr-schema: the core is not in sync: %d change(s) were refused above "
-                "(a changed type, multiValued, indexed or docValues needs --allow-replace and a reindex)"
-                % len(problems)
-            )
-        else:
-            print("solr-schema: the core already has the wanted schema")
-    elif args.dry_run:
-        print("solr-schema: dry run, nothing applied")
-    else:
+    if args.action == "reload":
         try:
-            apply_commands(args.solr_url, commands)
+            reload_core(args.solr_url)
         except SolrSchemaError as error:
-            print("solr-schema: " + str(error), file=sys.stderr)
-            return 1
-        print(
-            "solr-schema: applied %d change(s); datasets indexed before this change keep their old "
-            "index until they are reindexed: run 'ckan search-index rebuild'" % len(commands)
-        )
-        if any(_reindex_needed(command, live) for command in commands):
-            print(
-                "solr-schema: a field changed type, multiValued, indexed or docValues: run "
-                "'ckan search-index rebuild' now, Lucene rejects index updates to it until then",
-                file=sys.stderr,
-            )
-    if problems and commands:
-        print("solr-schema: the core is not in sync: %d change(s) were refused above" % len(problems))
-    return 1 if problems else 0
+            _warn(str(error))
+            return EXIT_NO_SYNC
+        _say("reloaded the core; run 'ckan search-index rebuild' next if you cleared the index")
+        return EXIT_OK
+
+    wanted = wanted_schema(parse_schema_xml(args.schema_xml), _load_dataset_fields(args.dataset_schema))
+    if args.dry_run:
+        try:
+            live = read_live_schema(args.solr_url)
+        except (OSError, ValueError) as error:
+            _warn("cannot read the schema of the core: %s" % _reason(error))
+            return EXIT_NO_SYNC
+        commands, problems = plan(wanted, live, args.allow_replace, unused_field_check(args.solr_url))
+        for problem in problems:
+            _warn(problem)
+        for command in commands:
+            _say(describe(command, live))
+        _say("dry run, nothing applied" if commands else "dry run, nothing to apply")
+        return _exit_code(problems)
+
+    try:
+        result = sync(args.solr_url, wanted, allow_replace=args.allow_replace)
+    except SolrSchemaError as error:
+        _warn(str(error))
+        return EXIT_NO_SYNC
+    return _report(result, args.solr_url)
 
 
 if __name__ == "__main__":
