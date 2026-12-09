@@ -5,9 +5,13 @@
 """
 The empty values that datasets already have in the database (``blank_values.py``: new saves leave them out).
 
-Plain SQL on a SQLAlchemy session, so it works on SQLite and PostgreSQL; nothing is committed here, the caller
-owns the transaction. Only the extras of fields the dataset schema names are looked at: an extra that is empty
-is removed, one that holds some empty parts (``{"en": "Title", "nl": ""}``) is rewritten without them.
+Finding them is a read-only query on a SQLAlchemy session, so it works on SQLite and PostgreSQL. Removing them is
+not done here in SQL: each affected dataset is saved again through CKAN's ``package_patch``, which hands it to
+``package_update``, and that leaves the empty values out (``logic/action/blank_values.py``). The save is validated,
+goes through the ``IPackageController`` hooks, is recorded in the activity stream, moves ``metadata_modified`` and
+reindexes the dataset, as any other edit does. Only active datasets are looked at, and only the extras of fields the
+dataset schema names: an extra that is empty is removed, one that holds some empty parts
+(``{"en": "Title", "nl": ""}``) is rewritten without them.
 """
 
 import dataclasses
@@ -64,7 +68,7 @@ def _extra_changes(session, field_names: FieldNames) -> List[Change]:
     rows = session.execute(
         text(
             "SELECT e.id, e.package_id, p.name, p.type, e.key, e.value FROM package_extra e "
-            "JOIN package p ON p.id = e.package_id WHERE e.state = 'active' ORDER BY p.name, e.key"
+            "JOIN package p ON p.id = e.package_id WHERE e.state = 'active' AND p.state = 'active' ORDER BY p.name, e.key"
         )
     ).fetchall()
     changes = []
@@ -89,7 +93,7 @@ def _resource_rows(session):
     return session.execute(
         text(
             "SELECT r.id, r.package_id, p.name, p.type, r.extras FROM resource r "
-            "JOIN package p ON p.id = r.package_id WHERE r.state = 'active' AND r.extras IS NOT NULL "
+            "JOIN package p ON p.id = r.package_id WHERE r.state = 'active' AND p.state = 'active' AND r.extras IS NOT NULL "
             "ORDER BY p.name, r.position"
         )
     ).fetchall()
@@ -120,33 +124,38 @@ def find_unreadable(session) -> List[Unreadable]:
     ]
 
 
-def apply_changes(session, changes: List[Change]) -> int:
-    """Remove or rewrite the values. Returns the number of values changed."""
-    resources = {}
+@dataclasses.dataclass(frozen=True)
+class Failure:
+    """A dataset that could not be saved without its empty values (it is unchanged): its stored data may no longer validate."""
+
+    package_id: str
+    package_name: str
+    error: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Applied:
+    saved: List[str]  # the names of the datasets that were saved again
+    failures: List[Failure]
+
+
+def apply_changes(patch_dataset: Callable[[str], Any], changes: List[Change]) -> Applied:
+    """Save every dataset that has a change again, through ``patch_dataset(package_id)`` (CKAN's ``package_patch``).
+
+    A dataset that cannot be saved is reported and does not stop the others.
+    """
+    names = {}
     for change in changes:
-        if change.kind == EXTRA:
-            if change.after is None:
-                session.execute(text("DELETE FROM package_extra WHERE id = :id"), {"id": change.row_id})
-            else:
-                session.execute(
-                    text("UPDATE package_extra SET value = :value WHERE id = :id"),
-                    {"value": change.after, "id": change.row_id},
-                )
+        names.setdefault(change.package_id, change.package_name)
+    saved, failures = [], []
+    for package_id, package_name in names.items():
+        try:
+            patch_dataset(package_id)
+        except Exception as error:  # noqa: BLE001 - one dataset that does not validate must not stop the rest
+            failures.append(Failure(package_id, package_name, str(error)))
         else:
-            resources.setdefault(change.row_id, []).append(change)
-    for row_id, resource_changes in resources.items():
-        raw = session.execute(text("SELECT extras FROM resource WHERE id = :id"), {"id": row_id}).scalar()
-        stored = _stored_extras(raw) or {}
-        for change in resource_changes:
-            if change.after is None:
-                stored.pop(change.key, None)
-            else:
-                stored[change.key] = change.after
-        session.execute(
-            text("UPDATE resource SET extras = :extras WHERE id = :id"),
-            {"extras": json.dumps(stored), "id": row_id},
-        )
-    return len(changes)
+            saved.append(package_name)
+    return Applied(saved, failures)
 
 
 def _change_lines(changes: List[Change], deleting: bool) -> List[str]:
@@ -176,5 +185,8 @@ def format_report(changes: List[Change], deleting: bool, unreadable: Collection[
             "%s: resource %s: could not parse resource extras (left as it is)" % (item.package_name, item.resource_id)
         )
     if changes and not deleting:
-        lines.append("A dry run: nothing was changed. Use --apply to change it.")
+        lines.append(
+            "A dry run: nothing was changed. Use --apply to save these datasets again without the empty values "
+            "(each save is a new version of the dataset: activity stream, modification time)."
+        )
     return lines
