@@ -279,7 +279,9 @@ def prune(delete, yes):
     A dry run unless --delete is given. The enabled profiles are read from the CKAN config the
     profile generator wrote at container start, so run it in the same deployment. Extras shared
     with an enabled profile are never listed, and neither are related_resource and source,
-    which every profile keeps. Harvest sources that name a retired profile are listed, not changed.
+    which every profile keeps. Harvest sources that name a retired profile are listed, not changed, and the
+    datasets they harvested are hidden, not retired: their extras are reported and never deleted. A delete
+    sets metadata_modified of the datasets it changed.
     """
     import ckan.model as model
     from ckan.lib import search
@@ -300,9 +302,13 @@ def prune(delete, yes):
         raise click.ClickException(f"{error}. Nothing was changed.")
 
     session = model.Session
-    orphans = profile_prune.find_orphaned_extras(session, set(retired["dataset_fields"]))
+    found = profile_prune.find_orphaned_extras(session, set(retired["dataset_fields"]))
     sources = profile_prune.find_sources_with_retired_profile(session, enabled)
-    for line in profile_prune.format_report(enabled, retired, orphans, sources, deleting=delete):
+    # a dataset of a source that names a retired profile is hidden, not retired: it keeps its extras
+    orphans, hidden = profile_prune.split_hidden(
+        found, profile_prune.hidden_package_ids(session, [orphan.package_id for orphan in found], sources)
+    )
+    for line in profile_prune.format_report(enabled, retired, orphans, sources, deleting=delete, hidden=hidden):
         click.echo(line)
 
     if not delete or not orphans:

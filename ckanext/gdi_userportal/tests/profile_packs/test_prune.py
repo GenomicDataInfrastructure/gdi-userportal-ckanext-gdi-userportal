@@ -5,8 +5,8 @@
 """
 Finding and removing the extras of retired profiles.
 
-Runs on SQLite with the columns CKAN's ``package``, ``package_extra`` and ``harvest_source``
-tables have, so it needs SQLAlchemy and nothing else:
+Runs on SQLite with the columns CKAN's ``package``, ``package_extra``, ``harvest_source`` and
+``harvest_object`` tables have, so it needs SQLAlchemy and nothing else:
 
     uv run --no-project --with pyyaml --with sqlalchemy --with pytest python -I -m pytest ...
 """
@@ -40,7 +40,7 @@ def fresh_table_cache(prune):
 def session():
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE package (id TEXT PRIMARY KEY, name TEXT, type TEXT, state TEXT, private BOOLEAN)"))
+        connection.execute(text("CREATE TABLE package (id TEXT PRIMARY KEY, name TEXT, type TEXT, state TEXT, private BOOLEAN, metadata_modified TEXT)"))
         connection.execute(
             text("CREATE TABLE package_extra (id TEXT PRIMARY KEY, key TEXT, value TEXT, state TEXT, package_id TEXT)")
         )
@@ -50,7 +50,7 @@ def session():
 
 def add_package(session, package_id, name, type_="dataset", state="active", private=False, extras=None):
     session.execute(
-        text("INSERT INTO package VALUES (:id, :name, :type, :state, :private)"),
+        text("INSERT INTO package VALUES (:id, :name, :type, :state, :private, '2026-01-01 00:00:00')"),
         {"id": package_id, "name": name, "type": type_, "state": state, "private": private},
     )
     for key, value in (extras or {}).items():
@@ -253,3 +253,131 @@ def test_harvest_sources_are_listed_and_left_alone(prune, session, sources):
 
     assert "Old FDP (s1) [active]: healthdcat_r8" in text_
     assert "this command does not change them" in text_
+
+# --- datasets that are hidden, not retired ---------------------------------------------
+
+
+@pytest.fixture
+def objects(session, sources):
+    session.execute(
+        text(
+            "CREATE TABLE harvest_object (id TEXT PRIMARY KEY, package_id TEXT, harvest_source_id TEXT, "
+            "current BOOLEAN, import_finished TEXT, gathered TEXT)"
+        )
+    )
+
+    def add(object_id, package_id, source_id, current=True, finished="2026-01-01", gathered="2026-01-01"):
+        session.execute(
+            text("INSERT INTO harvest_object VALUES (:id, :package, :source, :current, :finished, :gathered)"),
+            {"id": object_id, "package": package_id, "source": source_id, "current": current,
+             "finished": finished, "gathered": gathered},
+        )
+        session.commit()
+
+    return add
+
+
+R8_SOURCE = json.dumps({"metadata_profile": "healthdcat_r8"})
+CURRENT_SOURCE = json.dumps({"metadata_profile": "gdi_current"})
+
+
+def stack(prune, session, sources, objects):
+    """A hidden dataset (source names R8), a dataset of a source that is enabled, a hand-made one: all with extras."""
+    sources("s-r8", "Oslo", R8_SOURCE)
+    sources("s-cur", "Current FDP", CURRENT_SOURCE)
+    add_package(session, "hid", "hidden-one", extras={"custodian": "x"})
+    add_package(session, "cur", "current-one", extras={"custodian": "x"})
+    add_package(session, "hand", "hand-made", extras={"custodian": "x"})
+    objects("o1", "hid", "s-r8")
+    objects("o2", "cur", "s-cur")
+    found = prune.find_orphaned_extras(session, RETIRED)
+    retired_sources = prune.find_sources_with_retired_profile(session, ["gdi_current"])
+    return found, retired_sources
+
+
+def test_a_dataset_of_a_source_that_names_a_retired_profile_is_hidden_not_retired(prune, session, sources, objects):
+    found, retired_sources = stack(prune, session, sources, objects)
+
+    hidden = prune.hidden_package_ids(session, [o.package_id for o in found], retired_sources)
+
+    assert hidden == {"hid"}
+
+
+def test_the_split_keeps_the_hidden_datasets_out_of_the_delete(prune, session, sources, objects):
+    found, retired_sources = stack(prune, session, sources, objects)
+    to_prune, hidden = prune.split_hidden(
+        found, prune.hidden_package_ids(session, [o.package_id for o in found], retired_sources)
+    )
+
+    assert [o.name for o in to_prune] == ["current-one", "hand-made"]
+    assert [o.name for o in hidden] == ["hidden-one"]
+    prune.delete_orphaned_extras(session, to_prune)
+    session.commit()
+    assert extras_of(session, "hid") == ["custodian"]
+    assert extras_of(session, "cur") == [] and extras_of(session, "hand") == []
+
+
+def test_the_source_of_a_dataset_is_that_of_its_latest_current_harvest_object(prune, session, sources, objects):
+    sources("s-r8", "Oslo", R8_SOURCE)
+    sources("s-cur", "Current FDP", CURRENT_SOURCE)
+    add_package(session, "p", "moved", extras={"custodian": "x"})
+    objects("old", "p", "s-r8", finished="2025-01-01")  # the dataset moved to a source that is enabled
+    objects("new", "p", "s-cur", finished="2026-01-01")
+    objects("stale", "p", "s-r8", current=False, finished="2027-01-01")  # not current: ignored
+    retired_sources = prune.find_sources_with_retired_profile(session, ["gdi_current"])
+
+    assert prune.hidden_package_ids(session, ["p"], retired_sources) == set()
+
+
+def test_without_harvest_objects_or_retired_sources_nothing_is_hidden(prune, session, sources):
+    add_package(session, "p", "a", extras={"custodian": "x"})
+    assert prune.hidden_package_ids(session, ["p"], []) == set()  # no retired source
+    sources("s-r8", "Oslo", R8_SOURCE)
+    retired_sources = prune.find_sources_with_retired_profile(session, ["gdi_current"])
+    assert prune.hidden_package_ids(session, ["p"], retired_sources) == set()  # no harvest_object table
+
+
+def test_many_datasets_are_asked_in_chunks(prune, session, sources, objects):
+    sources("s-r8", "Oslo", R8_SOURCE)
+    for number in range(1200):
+        session.execute(text("INSERT INTO package VALUES (:id, :id, 'dataset', 'active', 0, '2026-01-01')"), {"id": f"p{number}"})
+    session.execute(
+        text("INSERT INTO harvest_object SELECT 'o' || id, id, 's-r8', 1, '2026-01-01', '2026-01-01' FROM package")
+    )
+    session.commit()
+    retired_sources = prune.find_sources_with_retired_profile(session, ["gdi_current"])
+
+    assert len(prune.hidden_package_ids(session, [f"p{n}" for n in range(1200)], retired_sources)) == 1200
+
+
+def test_deleting_sets_metadata_modified_of_the_changed_datasets_only(prune, session):
+    import datetime
+
+    add_package(session, "1", "a", extras={"custodian": "x"})
+    add_package(session, "2", "b", extras={"guid": "g"})
+    add_package(session, "3", "c", extras={"custodian": "x"})
+    orphans = [o for o in prune.find_orphaned_extras(session, RETIRED) if o.package_id == "1"]
+
+    prune.delete_orphaned_extras(session, orphans, now=datetime.datetime(2026, 12, 9, 12, 0, 0))
+    session.commit()
+
+    modified = dict(session.execute(text("SELECT id, metadata_modified FROM package")).all())
+    assert modified["1"].startswith("2026-12-09 12:00:00")
+    assert modified["2"] == modified["3"] == "2026-01-01 00:00:00"
+
+
+def test_the_report_keeps_the_hidden_datasets_apart_and_says_why(prune, session, sources, objects):
+    found, retired_sources = stack(prune, session, sources, objects)
+    to_prune, hidden = prune.split_hidden(
+        found, prune.hidden_package_ids(session, [o.package_id for o in found], retired_sources)
+    )
+    retired = {"dataset_fields": {"custodian": ["healthdcat_r8"]}, "resource_fields": {}}
+
+    text_ = "\n".join(prune.format_report(["gdi_current"], retired, to_prune, retired_sources, True, hidden=hidden))
+
+    assert "Orphaned extras: 2 on 2 dataset(s)" in text_
+    assert "Kept, not pruned: 1 extra(s) on 1 hidden dataset(s)" in text_
+    assert "hidden-one (hid): custodian" in text_ and "enable the profile again" in text_
+    assert "current-one (cur)" in text_.split("Kept, not pruned")[0]
+    assert "hidden-one" not in text_.split("Kept, not pruned")[0]
+
