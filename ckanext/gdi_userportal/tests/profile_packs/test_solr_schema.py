@@ -1007,3 +1007,19 @@ def test_a_missing_field_type_is_a_problem_that_breaks_indexing(solr):
     wanted = solr.SolrSchema(fields={"a": {"name": "a", "type": "text_ngram"}}, field_types={"text_ngram"})
 
     assert solr.plan(wanted, live_schema(solr))[1][0].severity == solr.EXIT_BREAKS
+
+
+def test_a_field_that_stops_being_indexed_is_added_over_the_catch_all_without_a_reindex(solr):
+    """status of a harvest source: declared not indexed so that a long value stays out of the index. Solr takes that
+    on a core that holds the field, without a reload."""
+    live = solr.SolrSchema(
+        dynamic_fields={"*": {"name": "*", "type": "string", "indexed": True, "stored": False}},
+        field_types={"string"},
+    )
+    wanted = solr.SolrSchema(fields={"status": spec("status", indexed=False, stored=False)}, field_types={"string"})
+
+    commands, problems = solr.plan(wanted, live, unused=lambda name: False)
+
+    assert problems == [] and [command for command, _ in commands] == ["add-field"]
+    assert not solr._reindex_needed(commands[0], live)
+    assert "full reindex" not in solr.describe(commands[0], live)

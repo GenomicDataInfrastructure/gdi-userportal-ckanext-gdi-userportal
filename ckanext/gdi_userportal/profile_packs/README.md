@@ -383,7 +383,7 @@ run on a core that is already right sends nothing. `--dry-run` shows the plan of
 **What needs a reindex.** A change of `type`, `multiValued`, `indexed` or `docValues` on a field changes how its
 values are indexed, and Lucene rejects updates to the field until the index is cleared and the core reloaded. That
 also holds for a field the core has no definition of yet but indexes through a dynamic field now, mostly the
-catch-all `*` (a boolean `trusted_data_holder` over the string `*`). `sync` applies such a change only when no
+catch-all `*` (a boolean `trusted_data_holder` over the string `*`; a field that only stops being indexed, as `status`, is no such change). `sync` applies such a change only when no
 document in the core holds a value of the field (a core without documents, a field that was never indexed); it
 asks Solr once per such field, and reloads the core after the request. Otherwise it does not apply it: it prints the
 old and new value, names the field as a problem and exits 2, and applies the other changes. `--allow-replace`
