@@ -5,22 +5,25 @@ SPDX-License-Identifier: Apache-2.0
 -#}
 {#-
 The metadata profiles a distribution conforms to, for the profiles of the dataset it belongs to (see
-profile_conformance.html). A sample and an analytics distribution are distributions too and are labelled as such.
+profile_conformance.html), for sysadmins and editors only (h.gdi_can_see_conformance). A sample and an analytics
+distribution are distributions too and are labelled as such; a plain distribution gets no label.
 Computed on every page view, stored nowhere (h.gdi_resource_conformance).
 
 pkg - the dataset the distribution belongs to.
 res - the distribution.
 -#}
-{%- set indicator = h.gdi_resource_conformance(pkg, res) -%}
+{%- set indicator = h.gdi_resource_conformance(pkg, res) if h.gdi_can_see_conformance() else none -%}
 {%- if indicator and indicator.error %}
   <section class="profile-conformance mb-3" aria-label="{{ _('Metadata profile conformance') }}">
     <p class="small text-muted mb-0"><i class="fa fa-question-circle" aria-hidden="true"></i> {{ _('Conformance unavailable') }}</p>
   </section>
 {%- elif indicator %}
-  {%- set kind_labels = {'distribution': _('Distribution'), 'sample': _('Sample distribution'), 'analytics': _('Analytics distribution')} %}
+  {%- set kind_labels = {'sample': _('Sample distribution'), 'analytics': _('Analytics distribution')} %}
   <section class="profile-conformance mb-3" aria-label="{{ _('Metadata profile conformance') }}">
     <p class="mb-1">
-      <span class="badge bg-secondary">{{ kind_labels[indicator.kind] }}</span>
+      {%- if indicator.kind in kind_labels %}
+        <span class="badge bg-secondary">{{ kind_labels[indicator.kind] }}</span>
+      {%- endif %}
       <span class="small text-muted">{{ _('Metadata profiles of the dataset') }}</span>
     </p>
     <ul class="list-unstyled mb-0">

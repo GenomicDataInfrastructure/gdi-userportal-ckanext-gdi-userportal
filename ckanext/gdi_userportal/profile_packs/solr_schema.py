@@ -632,7 +632,14 @@ def main(argv=None) -> int:
     for command in commands:
         print("solr-schema: " + describe(command, live))
     if not commands:
-        print("solr-schema: the core already has the wanted schema")
+        if problems:
+            print(
+                "solr-schema: the core is not in sync: %d change(s) were refused above "
+                "(a changed type, multiValued, indexed or docValues needs --allow-replace and a reindex)"
+                % len(problems)
+            )
+        else:
+            print("solr-schema: the core already has the wanted schema")
     elif args.dry_run:
         print("solr-schema: dry run, nothing applied")
     else:
@@ -651,6 +658,8 @@ def main(argv=None) -> int:
                 "'ckan search-index rebuild' now, Lucene rejects index updates to it until then",
                 file=sys.stderr,
             )
+    if problems and commands:
+        print("solr-schema: the core is not in sync: %d change(s) were refused above" % len(problems))
     return 1 if problems else 0
 
 

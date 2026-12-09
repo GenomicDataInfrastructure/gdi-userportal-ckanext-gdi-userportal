@@ -10,8 +10,10 @@ R8 publishes its cardinality and requirement level per access layer in
 into ``conformance/healthdcat_r8.json``, naming the CKAN fields that carry each one (from
 ``conformance/healthdcat_r8_fields.yaml``). Rerun it when R8 publishes new rules::
 
-    python3 -m ckanext.gdi_userportal.profile_packs.conformance_build \\
-        --rules path/to/healthdcat-cardinality-rules.json [--check]
+    python3 -m ckanext.gdi_userportal.profile_packs.conformance_build [--rules path/to/rules.json] [--check]
+
+The rules file is committed in ``conformance/source/`` (its source, release and checksum are in the README
+there) and is read by default.
 
 ``--check`` writes nothing and exits 1 when the committed file differs from what the rules
 produce. Standard library and PyYAML only.
@@ -29,6 +31,7 @@ import yaml
 
 PACK_ROOT = Path(__file__).resolve().parent
 PROFILE = "healthdcat_r8"
+VENDORED_RULES = PACK_ROOT / "conformance" / "source" / "healthdcat-cardinality-rules.json"
 
 # The rules file names the layers PUBLIC, RESTRICTED and NON-PUBLIC.
 LAYERS = {"PUBLIC": "PUBLIC", "RESTRICTED": "RESTRICTED", "NON-PUBLIC": "NON_PUBLIC"}
@@ -143,7 +146,7 @@ def _fields(mapping, label):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("--rules", required=True, type=Path, help="healthdcat-cardinality-rules.json")
+    parser.add_argument("--rules", type=Path, default=VENDORED_RULES, help="healthdcat-cardinality-rules.json (default: the committed copy)")
     parser.add_argument("--fields", type=Path, default=PACK_ROOT / "conformance" / f"{PROFILE}_fields.yaml")
     parser.add_argument("--output", type=Path, default=PACK_ROOT / "conformance" / f"{PROFILE}.json")
     parser.add_argument("--check", action="store_true", help="exit 1 when the output file is out of date")
