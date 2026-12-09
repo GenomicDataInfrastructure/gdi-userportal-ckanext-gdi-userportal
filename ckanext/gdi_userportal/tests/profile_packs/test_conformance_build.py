@@ -5,13 +5,11 @@
 """
 The conformance file is generated from R8's cardinality rules, never hand-copied.
 
-The builder is tested on synthetic rules. Whether the committed file is what R8's real rules
-produce needs the rules file, which lives outside this repository: point
-``HEALTHDCAT_RULES_JSON`` at it to run that check.
+The builder is tested on synthetic rules, and the committed file is checked against R8's real rules, which are
+committed unchanged in ``conformance/source/`` (the README there names the source and the release).
 """
 
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -147,13 +145,16 @@ def test_the_mapping_that_ships_has_an_entry_for_every_property_the_file_lists(r
     assert set(mapping) == listed
 
 
-@pytest.mark.skipif(
-    not os.environ.get("HEALTHDCAT_RULES_JSON"),
-    reason=(
-        "NOT RUN: the R8 cardinality rules file is not in this repository. Set HEALTHDCAT_RULES_JSON to its path "
-        "to check that the committed conformance file is what the real rules produce. Until then this is open."
-    ),
-)
 def test_the_committed_file_is_what_the_real_rules_produce(conformance_build):
-    rules = Path(os.environ["HEALTHDCAT_RULES_JSON"])
-    assert conformance_build.main(["--rules", str(rules), "--check"]) == 0
+    # the rules file is committed unchanged in conformance/source/, so this runs everywhere
+    assert conformance_build.VENDORED_RULES.is_file()
+    assert conformance_build.main(["--check"]) == 0
+
+
+def test_the_committed_rules_are_the_ones_the_conformance_file_names(conformance_build):
+    import hashlib
+
+    committed = json.loads((PACKS_DIR / "conformance" / "healthdcat_r8.json").read_text(encoding="utf-8"))
+    digest = hashlib.sha256(conformance_build.VENDORED_RULES.read_bytes()).hexdigest()
+
+    assert committed["source"]["sha256"] == digest
