@@ -347,6 +347,42 @@ def test_sync_without_the_flag_exits_non_zero_and_applies_nothing_for_the_type_c
     assert code == 0 and [command for command, _ in applied] == ["replace-field"]
 
 
+def _run_sync(solr, monkeypatch, tmp_path, live, *extra):
+    dataset = tmp_path / "dataset.yaml"
+    dataset.write_text("dataset_fields:\n- field_name: a\n  validators: ignore_missing int_validator\n", encoding="utf-8")
+    schema_xml = tmp_path / "schema.xml"
+    schema_xml.write_text('<schema name="t"><fieldType name="string" class="x"/><fieldType name="long" class="x"/>'
+                          '<field name="id" type="string" indexed="true" stored="true"/></schema>', encoding="utf-8")
+    live.field_types = {"string", "long"}
+    monkeypatch.setattr(solr, "wait_for_solr", lambda url, seconds: True)
+    monkeypatch.setattr(solr, "read_live_schema", lambda url: live)
+    monkeypatch.setattr(solr, "apply_commands", lambda url, commands: None)
+    return solr.main(["sync", "--dataset-schema", str(dataset), "--schema-xml", str(schema_xml),
+                      "--solr-url", "http://solr", "--wait", "0", *extra])
+
+
+def test_sync_does_not_say_the_core_is_in_sync_when_a_change_was_refused(solr, monkeypatch, tmp_path, capsys):
+    live = live_schema(solr, a=spec("a"), id=spec("id"))
+
+    code = _run_sync(solr, monkeypatch, tmp_path, live)
+
+    out = capsys.readouterr()
+    assert code == 1
+    assert "already has the wanted schema" not in out.out
+    assert "the core is not in sync" in out.out
+
+
+def test_sync_says_the_core_has_the_wanted_schema_when_there_is_nothing_to_do(solr, monkeypatch, tmp_path, capsys):
+    live = live_schema(solr, a={**spec("a"), "type": "long", "indexed": True, "stored": False}, id=spec("id"))
+
+    code = _run_sync(solr, monkeypatch, tmp_path, live)
+
+    out = capsys.readouterr()
+    assert code == 0
+    assert "already has the wanted schema" in out.out
+    assert "not in sync" not in out.out
+
+
 def test_a_field_that_is_the_same_is_left_alone(solr):
     wanted = solr.SolrSchema(fields={"a": spec("a", multiValued=True, indexed=True)}, field_types={"string"})
     live = live_schema(solr, a={**spec("a", multiValued=True), "indexed": True, "stored": True})
