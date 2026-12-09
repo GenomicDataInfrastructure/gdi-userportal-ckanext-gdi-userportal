@@ -52,7 +52,7 @@ dataset_fields:
     facet_key: language
 
   - field_name: documentation
-    solr: {text: false}
+    solr: {text: false, index: false}
     label: Documentation
     preset: multiple_text
     validators: ignore_missing scheming_multiple_text
@@ -81,18 +81,21 @@ dataset_fields:
     facet_key: is_referenced_by
 
   - field_name: distribution
+    solr: {index: false}
     label: Distribution
     preset: multiple_text
     validators: ignore_missing scheming_multiple_text
     help_text: A distribution of the dataset.
 
   - field_name: sample
+    solr: {index: false}
     label: Sample
     preset: multiple_text
     validators: ignore_missing scheming_multiple_text
     help_text: A sample distribution of the dataset.
 
   - field_name: analytics
+    solr: {index: false}
     label: Analytics
     preset: multiple_text
     validators: ignore_missing scheming_multiple_text
@@ -104,6 +107,7 @@ dataset_fields:
       or analytics services.
 
   - field_name: applicable_legislation
+    solr: {index: false}
     translate: true
     label: Applicable legislation
     preset: multiple_text

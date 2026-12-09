@@ -69,6 +69,7 @@ dataset_fields:
 
   # Shared range facet used by discovery as typical_age.
   - field_name: min_typical_age
+    solr: {type: pint, store: false}
     label: Minimum typical age
     validators: ignore_missing int_validator
     form_snippet: number.html
@@ -79,12 +80,14 @@ dataset_fields:
     facet_key: typical_age
 
   - field_name: max_typical_age
+    solr: {type: pint, store: false}
     label: Maximum typical age
     validators: ignore_missing int_validator
     form_snippet: number.html
     help_text: Maximum typical age of the population within the dataset.
 
   - field_name: number_of_records
+    solr: {store: false}
     label: Number of records
     validators: ignore_missing int_validator
     form_snippet: number.html
@@ -95,6 +98,7 @@ dataset_fields:
     facet_key: number_of_records
 
   - field_name: number_of_unique_individuals
+    solr: {store: false}
     label: Number of records for unique individuals.
     validators: ignore_missing int_validator
     form_snippet: number.html

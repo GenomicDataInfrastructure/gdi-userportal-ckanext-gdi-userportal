@@ -11,6 +11,7 @@ field that rejects its values, so a pack change cannot ship a schema.xml that is
 
 import io
 import json
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 
@@ -109,11 +110,45 @@ def test_the_numbers_and_dates_of_a_dataset_have_a_type_that_sorts_and_filters(g
     fields = generator.build_schema(packs).schema["dataset_fields"]
     wanted = solr.wanted_schema(base, fields)
 
-    for name in ("min_typical_age", "max_typical_age", "number_of_records", "number_of_unique_individuals"):
-        assert wanted.fields[name]["type"] == "long" and wanted.fields[name]["docValues"] is True, name
+    for name, solr_type in (
+        ("min_typical_age", "pint"),
+        ("max_typical_age", "pint"),
+        ("number_of_records", "long"),
+        ("number_of_unique_individuals", "long"),
+    ):
+        assert wanted.fields[name]["type"] == solr_type and wanted.fields[name]["docValues"] is True, name
+        assert wanted.fields[name]["stored"] is False, name
     for name in ("issued", "modified"):
         assert wanted.fields[name]["type"] == "date" and wanted.fields[name]["docValues"] is True, name
-    assert wanted.fields["min_typical_age"]["stored"] is True
+
+
+# The fields main declared in solr/schema.xml and the sync derives now (a copy, with the commit of main it is from).
+MAIN_FIELDS = json.loads((Path(__file__).parent / "fixtures" / "main_solr_fields.json").read_text(encoding="utf-8"))["fields"]
+# Declared by main, described by no pack any more: they stay in an existing core until the leftovers are removed.
+NOT_DERIVED = {
+    "population_coverage",
+    "provenance",
+    "vocab_qualified_attribution_agent_name",
+    "vocab_qualified_attribution_role",
+}
+
+
+@pytest.mark.parametrize("packs", PACKS, ids="+".join)
+def test_a_field_main_declared_is_derived_with_the_definition_main_gave_it(generator, solr, base, packs):
+    """An existing core keeps indexing every field as it did: a derived field that differs from main's declaration in
+    type, indexed, stored, multiValued or docValues would make the first sync refuse it (a reindex) on every start."""
+    fields = generator.build_schema(packs).schema["dataset_fields"]
+    wanted = solr.wanted_schema(base, fields)
+
+    differing = {
+        name: solr._format_changes(solr._changes(wanted.fields[name], declared))
+        for name, declared in MAIN_FIELDS.items()
+        if name in wanted.fields and solr._changes(wanted.fields[name], declared)
+    }
+
+    assert differing == {}
+    if packs[0] == "gdi_current":  # R8 first has no identifier or country on an agent, for instance
+        assert {name for name in MAIN_FIELDS if name not in wanted.fields} == NOT_DERIVED
 
 
 def test_a_field_declared_in_schema_xml_and_made_from_the_dataset_schema_is_reported(solr, base):
