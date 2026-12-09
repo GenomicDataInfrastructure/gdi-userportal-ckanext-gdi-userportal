@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Characterization tests: what the plugin does with real datasets.
+Characterization tests: what the plugin does with real datasets, recorded from main before the indexing and the
+translation were made to follow the generated schema. The recording is the specification: the ``expected_*``
+helpers and ``DELIBERATE_API_CHANGES`` list every difference from it that is intended, and a test fails on any other.
 
 ``fixtures/index_and_api_corpus.json`` was captured from a running stack with ``fixtures/capture_corpus.py``
 (nothing is written to Solr or the database). For each dataset it holds
@@ -81,9 +83,10 @@ DELIBERATE_API_CHANGES: dict = {}
 def expected_api(record, language):
     """The captured dataset as the API is expected to serve it.
 
-    The fields shown as ``{name, display_name}`` are the ones the schema marks ``translate``. A listed field the
-    dataset has no value for is None, and so is a listed name that is not a field of the schema (``status`` of a
-    dataset, ``access_rights`` of a distribution); those are not made up.
+    The fields shown as ``{name, display_name}`` are the ones the schema marks ``translate``. The recording has a
+    None for every name the plugin used to list; one that is not a field of the schema (``status`` of a dataset,
+    ``access_rights`` of a distribution) is dropped from the expectation, because the API no longer makes it up. Every
+    field of the schema is there: None, or [] for a list, when the dataset has no value for it.
     """
     expected = deepcopy(record["api_output"][language])
     # custodian and hdab_coordinator are marked ``agent: true`` (r8_additions.yaml, like publisher and hdab):

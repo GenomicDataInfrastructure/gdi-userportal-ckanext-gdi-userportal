@@ -5,6 +5,9 @@
 """
 Initial vocabulary seed: the EU vocabulary translations from 001_initial_translations.csv.
 
+This migration restores the EU vocabulary translations that were removed in PR #158 (commit 4089575, "Ckan 211")
+during the CKAN 2.11 upgrade: https://github.com/GenomicDataInfrastructure/gdi-userportal-ckan-docker/pull/158
+
 Revision ID: 001_initial_seed
 Revises: None (initial migration)
 Create Date: 2026-01-27

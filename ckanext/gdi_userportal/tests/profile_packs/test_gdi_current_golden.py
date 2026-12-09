@@ -6,6 +6,11 @@
 Acceptance test for the single-profile case: with only ``gdi_current`` enabled, the generated dataset schema
 matches ``scheming/schemas/dataset_multilingual.yaml``, the static baseline kept in the tree.
 
+The baseline is the schema the stack loaded before the generator existed, which is why it is the reference: whatever the
+generator makes for ``gdi_current`` alone has to be what the portal served. It is never edited to make this test pass.
+A deliberate text change (a help text, a label) is made in the baseline and in the ``gdi_current`` pack in the same
+commit, and a deliberate difference that stays is listed in ``DELIBERATE_CHANGES`` with its reason.
+
 This test fails when the baseline and the ``gdi_current`` pack drift apart, except for the changes listed in
 ``DELIBERATE_CHANGES``.
 
