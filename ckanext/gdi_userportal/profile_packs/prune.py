@@ -14,6 +14,11 @@ Nothing here decides which extras are orphaned: ``generator.retired_fields`` doe
 answer is passed in. These functions take a SQLAlchemy session and use plain SQL, so they work on
 SQLite and PostgreSQL. They never commit: the caller owns the transaction.
 
+A dataset of a harvest source that names a retired profile is hidden, not retired: re-enabling the profile
+brings it back (see ``profile_visibility``), so its extras are left alone and only counted. Deleting them would
+bring the dataset back without those values until a reharvest. The delete also bumps ``metadata_modified``, because
+the extras are part of what the API serves and consumers that sync on the modification time must notice.
+
 Only whole dataset extras are removed. A subfield a retired profile added to a shared field
 (for example the opening hours of a contact point) stays inside that field's value.
 """
@@ -21,6 +26,7 @@ Only whole dataset extras are removed. A subfield a retired profile added to a s
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import json
 
 from sqlalchemy import bindparam, inspect, text
@@ -89,15 +95,53 @@ def find_orphaned_extras(session, keys, package_type="dataset"):
     return [Orphan(*identity, tuple(found)) for identity, found in grouped.items()]
 
 
-def delete_orphaned_extras(session, orphans):
-    """Delete the listed extras and return how many rows went. Does not commit."""
+def hidden_package_ids(session, package_ids, sources):
+    """The ids among ``package_ids`` whose current harvest source is one of ``sources`` (retired sources).
+
+    These are the datasets the portal hides. The source of a dataset is the one of its current harvest object
+    with the latest ``import_finished``, as ``profile_visibility.package_source_id`` reads it, so the hide and
+    this agree. A dataset no harvest source created is never in the answer.
+    """
+    retired = {source.source_id for source in sources}
+    ids = sorted(set(package_ids))
+    if not retired or not ids or not table_exists(session, "harvest_object"):
+        return set()
+    statement = text(
+        "SELECT package_id, harvest_source_id FROM harvest_object "
+        "WHERE current AND package_id IN :ids ORDER BY import_finished DESC, gathered DESC"
+    ).bindparams(bindparam("ids", expanding=True))
+    latest = {}
+    for start in range(0, len(ids), 500):
+        for package_id, source_id in session.execute(statement, {"ids": ids[start : start + 500]}):
+            latest.setdefault(package_id, source_id)  # the first row of a dataset is its latest object
+    return {package_id for package_id, source_id in latest.items() if source_id in retired}
+
+
+def split_hidden(orphans, hidden_ids):
+    """``(to prune, hidden)``: the orphans whose dataset is hidden are kept apart and never deleted."""
+    hidden_ids = set(hidden_ids)
+    return (
+        [orphan for orphan in orphans if orphan.package_id not in hidden_ids],
+        [orphan for orphan in orphans if orphan.package_id in hidden_ids],
+    )
+
+
+def delete_orphaned_extras(session, orphans, now=None):
+    """Delete the listed extras, set ``metadata_modified`` of those datasets, and return how many extras went.
+
+    Does not commit. ``now`` is the new modification time (UTC); default the current time.
+    """
+    now = now or datetime.datetime.utcnow()
     statement = text("DELETE FROM package_extra WHERE package_id = :package_id AND key IN :keys").bindparams(
         bindparam("keys", expanding=True)
     )
+    touch = text("UPDATE package SET metadata_modified = :now WHERE id = :package_id")
     deleted = 0
     for orphan in orphans:
         result = session.execute(statement, {"package_id": orphan.package_id, "keys": list(orphan.keys)})
         deleted += result.rowcount
+        if result.rowcount:
+            session.execute(touch, {"now": now, "package_id": orphan.package_id})
     return deleted
 
 
@@ -128,8 +172,10 @@ def find_sources_with_retired_profile(session, enabled):
     return sources
 
 
-def format_report(enabled, retired, orphans, sources, deleting):
-    """The report the prune command prints, as lines. Keys only: values are never shown."""
+def format_report(enabled, retired, orphans, sources, deleting, hidden=()):
+    """The report the prune command prints, as lines. Keys only: values are never shown.
+
+    ``orphans`` are the datasets ``--delete`` acts on, ``hidden`` the orphans of hidden datasets, which it keeps."""
     lines = [f"Enabled metadata profiles: {', '.join(enabled)}"]
 
     dataset_fields = retired.get("dataset_fields", {})
@@ -149,6 +195,16 @@ def format_report(enabled, retired, orphans, sources, deleting):
     for orphan in orphans:
         flags = ", ".join(flag for flag in (orphan.state, "private" if orphan.private else "") if flag)
         lines.append(f"  {orphan.name} ({orphan.package_id}) [{flags}]: {', '.join(orphan.keys)}")
+
+    if hidden:
+        hidden_extras = sum(len(orphan.keys) for orphan in hidden)
+        lines.append(
+            f"Kept, not pruned: {hidden_extras} extra(s) on {len(hidden)} hidden dataset(s). Their harvest source "
+            "names a profile that is not enabled, so the datasets are hidden, not retired: enable the profile "
+            "again and they are back with these values."
+        )
+        for orphan in hidden:
+            lines.append(f"  {orphan.name} ({orphan.package_id}): {', '.join(orphan.keys)}")
 
     if sources:
         lines.append(
