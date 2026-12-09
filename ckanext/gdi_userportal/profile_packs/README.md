@@ -154,13 +154,17 @@ subfield take the row of that other one when it has a value, under its `display_
 names per language replace the single name). A field with `repeating_once` is shown without a number,
 and nested lists (variables, tables, columns) are indented.
 
-**Hiding.** Datasets of a harvest source whose `metadata_profile` is not enabled are hidden
-(`profile_visibility.py`); see "Datasets of a profile that is not enabled" in `docs/metadata-profiles.md`
-of `gdi-userportal-ckan-docker`. The hide is a **display filter, not access control**: it covers the search,
-`package_show`, `resource_show` and the resource views, but `package_list` (a direct database query) and
-`package_autocomplete` (a direct Solr query) still name the datasets, and it follows the *current* `metadata_profile`
-of the source, so editing a source changes what is hidden. A sysadmin can open a hidden dataset by its URL but does not
-find it in the search.
+**Hiding.** Datasets that follow a metadata profile that is not enabled are hidden (`profile_visibility.py`);
+see "Datasets of a profile that is not enabled" in `docs/metadata-profiles.md` of `gdi-userportal-ckan-docker`.
+The profile of a dataset is the one the harvester recorded on it at import, the extra `metadata_profile`
+(ckanext-dcat writes it for every dataset and series it harvests, from the `metadata_profile` of the source, else the
+main profile). A dataset without that extra, because it was harvested before it existed, follows the profile its
+source names *now*, so giving such a source a profile moves its datasets to that profile; a dataset that records one
+keeps it until the source is harvested again. A dataset no harvest source created, and one that follows the main
+profile, is never hidden. The hide covers the search (and so every count), `package_list`, `package_autocomplete`,
+`package_show`, `resource_show` and the resource views. It is a **display filter, not access control**: a call that
+skips authorisation (code, the indexer) sees everything, and so does a **sysadmin**, in the search and on the page.
+With `limit`, a page of `package_list` holds fewer names than the limit when some of its datasets are hidden.
 
 **Empty properties.** A dataset page and a distribution page list what has a value. With the option
 `ckanext.gdi_userportal.show_empty_properties = true` (the environment variable
@@ -222,9 +226,9 @@ extras to remove; see `prune.py`. A field a pack lists under `keep_extras` is ne
 for a field whose key the shared RDF code also keeps as a free extra in every profile
 (`related_resource` and `source` in `healthdcat_r8`).
 
-`--delete` leaves two things alone. A dataset of a harvest source that names a retired profile is **hidden, not
-retired** (see "Hiding"): enabling the profile again brings it back, so its extras are only reported ("Kept, not
-pruned"), whatever `GDI_METADATA_PROFILES` says at that moment. And what it deletes it records: `metadata_modified` of
+`--delete` leaves two things alone. A dataset that follows a retired profile (the one recorded on it, else its
+source's) is **hidden, not retired** (see "Hiding"): enabling the profile again brings it back, so its extras are only
+reported ("Kept, not pruned"), whatever `GDI_METADATA_PROFILES` says at that moment. And what it deletes it records: `metadata_modified` of
 the dataset is set, because the extras are part of the API output and a consumer that syncs on the modification time
 must notice. The search index is rebuilt for those datasets. What the command covers that a reharvest does not: a
 reharvest under an enabled profile also drops these extras (`package_update` replaces the whole set), but only for a
