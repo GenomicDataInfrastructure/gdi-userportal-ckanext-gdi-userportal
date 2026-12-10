@@ -62,7 +62,6 @@ def test_every_mode_generates_a_schema(generator, profiles):
 
 # Shared fields R8 defines differently. The pack declares them, so that the pack listed first decides.
 REDEFINED = {
-    "dataset_fields.contact",
     "dataset_fields.spatial_coverage",
     "dataset_fields.publisher",
     "dataset_fields.creator",
@@ -280,12 +279,15 @@ def test_the_contact_page_of_an_r8_agent_is_labelled_as_such(generator):
         assert subfields_of(fields[name], "url")["label"] == "Contact page", name
 
 
-def test_an_r8_contact_point_has_one_email_and_one_contact_page(generator):
-    contact = dataset_fields(generator, ["healthdcat_r8"])["contact"]
-    url = subfields_of(contact, "url")
+def test_the_contact_point_of_a_dataset_is_the_same_field_in_both_packs(generator):
+    # R8's vcard:Kind shape is not closed: it caps vcard:hasEmail and vcard:hasURL at one each, and says
+    # nothing against a name or an identifier. A narrower R8 field would only drop what the source sends.
+    r8 = dataset_fields(generator, ["healthdcat_r8"])["contact"]
+    gdi = dataset_fields(generator, ["gdi_current"])["contact"]
 
-    assert set(subfield_names(contact)) == {"uri", "email", "url"}, "vcard:Kind has an email and a contact page"
-    assert "multiple_text" not in str(url), "vcard:Kind allows one vcard:hasURL"
+    assert r8 == gdi
+    assert set(subfield_names(r8)) == {"uri", "name", "name_translated", "email", "identifier", "url"}
+    assert "multiple_text" in str(subfields_of(r8, "url")), "every contact page of the source is kept"
 
 
 def test_gdi_current_keeps_what_r8_leaves_out_of_the_agents_and_the_contact(generator):
