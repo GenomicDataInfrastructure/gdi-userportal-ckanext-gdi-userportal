@@ -181,7 +181,8 @@ def gdi_metadata_profile_conformance(context, data_dict) -> dict:
 
     ``profiles`` answers for every enabled profile; ``applicable_profiles`` names the ones that count for this
     record: the ``metadata_profile`` of its harvest source (``basis`` "source"), the main profile when the source
-    names none ("main"), every enabled profile when no source created it ("enabled"). A dataset is checked at
+    names none ("main"), every enabled profile when no source created it ("enabled"). ``conformant_profiles``
+    (of the record and of each distribution) lists only applicable profiles that the record satisfies. A dataset is checked at
     its access layer; a dataset series has no layer. ``distributions`` answers for each distribution of a
     dataset, samples and analytics distributions included (``kind``).
 
@@ -207,6 +208,14 @@ def gdi_metadata_profile_conformance(context, data_dict) -> dict:
     else:
         result = conformance_service.evaluate_dataset(dataset, toolkit.config, enabled)
         distributions = conformance_service.evaluate_distributions(dataset, toolkit.config, enabled)
+    # ``profiles`` answers for every enabled profile, but "conformant" only counts for the ones that apply: a
+    # profile with no mandatory properties (gdi_current) is satisfied by every record, and must not make an
+    # R8 record that lacks R8 properties look conformant.
+    result = {**result, "conformant_profiles": _only_applicable(result["conformant_profiles"], applicable)}
+    distributions = [
+        {**item, "conformant_profiles": _only_applicable(item["conformant_profiles"], applicable)}
+        for item in distributions
+    ]
     return {
         "id": dataset["id"],
         "name": dataset.get("name"),
@@ -218,6 +227,10 @@ def gdi_metadata_profile_conformance(context, data_dict) -> dict:
         **result,
         "distributions": distributions,
     }
+
+
+def _only_applicable(conformant, applicable) -> list:
+    return [name for name in conformant if name in applicable]
 
 
 def _report_max_items(value) -> int:

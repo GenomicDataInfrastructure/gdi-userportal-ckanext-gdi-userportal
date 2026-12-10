@@ -129,6 +129,23 @@ def test_the_profile_of_the_harvest_source_is_the_one_that_applies():
     assert set(result["profiles"]) == {"healthdcat_r8", "gdi_current"}  # the answer for every profile stays complete
 
 
+def test_a_profile_that_does_not_apply_never_makes_a_record_conformant():
+    # gdi_current has no mandatory properties, so every record satisfies it; for a record of an R8 source that
+    # must not be reported as conformance
+    record = dataset(
+        extras=[{"key": "harvest_source_id", "value": "s1"}],
+        resources=[{"id": "r1", "url": "https://example.org/p", "uri": "https://example.org/p"}],
+    )
+
+    with mock.patch.object(get_module, "_source_profiles", lambda ids: {"s1": "healthdcat_r8"}):
+        result, _ = run_action(record, BOTH, {"id": "one"})
+
+    assert result["applicable_profiles"] == ["healthdcat_r8"]
+    assert result["profiles"]["gdi_current"]["conformant"] is True  # the full answer stays available
+    assert result["conformant_profiles"] == []
+    assert result["distributions"][0]["conformant_profiles"] == []
+
+
 def test_a_source_whose_profile_is_not_enabled_leaves_the_action_nothing_to_check():
     record = dataset(extras=[{"key": "harvest_source_id", "value": "s1"}])
 
