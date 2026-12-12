@@ -12,6 +12,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [v1.15.1] - 2026-12-12
+
+### Changed
+- chore: set the package version to 1.15.0 by @Bruno Pacheco in 9d2ddaa
+- doc: update CHANGELOG.md for v1.15.0 by @LNDS-Sysadmins in 4868e25
+
+
+### Fixed
+- fix(solr): store the status field so Solr 10 accepts it by @Bruno Pacheco in 64966cd
+
+
 ## [v1.15.0] - 2026-12-12
 
 ### Added
