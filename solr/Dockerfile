@@ -22,9 +22,9 @@ RUN keytool -list -v -keystore /tmp/cacerts -storepass changeit > /tmp/list \
  && [ "$(grep -c '^Alias name: ' /tmp/list)" -ge 100 ] \
  && ! grep -qE "^Owner: CN=(emSign ECC Root CA - G3|AAA Certificate Services)," /tmp/list
 
-# Fixed versions of the Jetty, Jackson, Netty and ZooKeeper jars bundled in Solr 10.0.0, downloaded from
-# Maven Central and checked against the SHA-256 pinned in bundled-libs.txt. Stopgap until an official
-# Solr release ships them.
+# A fixed Jetty for the one bundled in Solr 10.1.0 (12.0.34), downloaded from Maven Central and checked
+# against the SHA-256 pinned in bundled-libs.txt. Stopgap until an official Solr release ships it. The
+# Netty, ZooKeeper and Jackson that Solr 10.1.0 ships already fix the CVEs this stopgap covered for 10.0.0.
 FROM docker.io/solr:10.1.0-slim AS bundled-libs
 USER root
 COPY bundled-libs.txt /tmp/bundled-libs.txt
@@ -65,7 +65,7 @@ RUN set -eu; cd /opt/solr; \
       install -m 644 -o root -g root "/tmp/bundled-libs/${path##*/}" "$dir/"; \
     done; \
     rm -r /tmp/bundled-libs /tmp/bundled-libs.txt; \
-    ! find -L /opt/solr -name '*.jar' | grep -E '/(jetty-[a-z0-9-]+-12\.0\.27|jackson-[a-z-]+-2\.20(\.0)?|netty-[a-z0-9-]+-4\.2\.6\.Final(-[a-z0-9_-]+)?|netty-tcnative-[a-z-]+-2\.0\.70\.Final|zookeeper(-jute)?-3\.9\.4)\.jar$'
+    ! find -L /opt/solr -name '*.jar' | grep -E '/jetty-[a-z0-9-]+-12\.0\.34\.jar$'
 
 # Create a CKAN configset by copying the default one
 RUN cp -R $SOLR_CONFIG_DIR/_default $SOLR_CONFIG_DIR/ckan
