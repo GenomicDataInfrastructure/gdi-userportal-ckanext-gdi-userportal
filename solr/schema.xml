@@ -218,8 +218,10 @@
         <!-- ckanext-harvest indexes the harvest source's status (a JSON blob holding the last job's
              gather/object error summaries) into "status". It can exceed Lucene's 32766-byte limit
              for an indexed string term and make Solr reject the whole source document, so keep it
-             out of the index. An explicit field overrides the catch-all "*" dynamicField. -->
-        <field name="status" type="string" indexed="false" stored="false" />
+             out of the index. Stored, not indexed: Solr 10 rejects every value of a string field that
+             is neither indexed nor stored. Same type as the catch-all, so an existing core takes the
+             field without a reindex. An explicit field overrides the catch-all "*" dynamicField. -->
+        <field name="status" type="string" indexed="false" stored="true" />
 
         <dynamicField name="*_date" type="date" indexed="true" stored="true" multiValued="false" />
 

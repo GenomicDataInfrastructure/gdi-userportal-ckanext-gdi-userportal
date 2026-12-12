@@ -446,6 +446,8 @@ def test_the_status_of_a_harvest_source_is_not_indexed(solr, base):
     # catch-all dynamic field would index it as one string term, and Solr rejects a term over 32766 bytes.
     assert base.dynamic_fields["*"]["indexed"] is True
     assert base.fields["status"]["indexed"] is False
+    # Solr 10 rejects every value of a string field that is neither indexed nor stored, so it stays stored
+    assert base.fields["status"]["stored"] is True
 
 
 def test_the_sync_adds_the_status_field_to_a_core_that_only_has_the_catch_all(solr, base):
@@ -1080,7 +1082,7 @@ def test_a_field_that_stops_being_indexed_is_added_over_the_catch_all_without_a_
         dynamic_fields={"*": {"name": "*", "type": "string", "indexed": True, "stored": False}},
         field_types={"string"},
     )
-    wanted = solr.SolrSchema(fields={"status": spec("status", indexed=False, stored=False)}, field_types={"string"})
+    wanted = solr.SolrSchema(fields={"status": spec("status", indexed=False, stored=True)}, field_types={"string"})
 
     commands, problems = solr.plan(wanted, live, unused=lambda name: False)
 
