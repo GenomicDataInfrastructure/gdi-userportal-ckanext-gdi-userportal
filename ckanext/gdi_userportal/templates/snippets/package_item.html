@@ -1,0 +1,30 @@
+{#-
+SPDX-FileCopyrightText: 2026 Stichting Health-RI
+
+SPDX-License-Identifier: Apache-2.0
+-#}
+{#- Core's dataset list item, plus a badge per enabled metadata profile the dataset does not conform to, for
+    sysadmins and editors only (h.gdi_can_see_conformance). Datasets that conform to every enabled profile get
+    nothing. Computed from the dict in the search result. -#}
+{% ckan_extends %}
+
+{% block notes %}
+  {{ super() }}
+  {%- set indicator = h.gdi_profile_conformance(package) if h.gdi_can_see_conformance() else none -%}
+  {%- if indicator and indicator.error %}
+    <p class="profile-conformance mb-2 small text-muted"><i class="fa fa-question-circle" aria-hidden="true"></i> {{ _('Conformance unavailable') }}</p>
+  {%- elif indicator and indicator.failing %}
+    <p class="profile-conformance mb-2">
+      {%- for profile in indicator.failing %}
+        <span class="badge bg-warning text-dark" title="{% if profile.missing %}{{ _('Does not conform to %(profile)s: missing %(fields)s') % {'profile': profile.name, 'fields': profile.missing | join(', ')} }}{% elif profile.reason %}{{ _('Does not conform to %(profile)s: %(reason)s') % {'profile': profile.name, 'reason': profile.reason} }}{% else %}{{ _('Does not conform to %(profile)s') % {'profile': profile.name} }}{% endif %}">
+          <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
+          {%- if profile.missing -%}
+            {{ _('Not conformant: %(profile)s (%(count)s missing)') % {'profile': profile.name, 'count': profile.missing | length} }}
+          {%- else -%}
+            {{ _('Not conformant: %(profile)s') % {'profile': profile.name} }}
+          {%- endif -%}
+        </span>
+      {%- endfor %}
+    </p>
+  {%- endif %}
+{% endblock %}

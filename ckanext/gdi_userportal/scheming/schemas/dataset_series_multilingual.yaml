@@ -22,11 +22,6 @@ dataset_fields:
       nl: Gebruik deze filter om datasetreeksen op titel te zoeken.
     facet_key: title
 
-  - field_name: name
-    label: URL
-    preset: dataset_slug
-    form_placeholder: eg. my-dataset-series
-
   - field_name: notes_translated
     label:
       en: Description
@@ -37,12 +32,14 @@ dataset_fields:
     help_text: A free-text account of the dataset series.
 
   - field_name: applicable_legislation
+    translate: true
     label: Applicable legislation
     preset: multiple_text
     validators: ignore_missing scheming_multiple_text
     help_text: The legislation that mandates the creation or management of the dataset series.
 
   - field_name: contact
+    solr: {prefix: contact_point, flatten: [name, email, url]}
     label: Contact points
     repeating_label: Contact point
     repeating_subfields:
@@ -65,6 +62,7 @@ dataset_fields:
     help_text: Contact information for enquiries about the dataset series.
 
   - field_name: frequency
+    translate: true
     label:
       en: Frequency
       nl: Frequentie
@@ -74,29 +72,26 @@ dataset_fields:
       nl: Gebruik deze filter om datasetreeksen op frequentie te zoeken.
     facet_key: frequency
 
-  - field_name: spatial_coverage
-    label: Spatial coverage
-    repeating_subfields:
-      - field_name: uri
-        label: URI
-
-      - field_name: text
-        label: Label
-
-    help_text: A geographic region that is covered by the dataset series.
-
   - field_name: modified
     label:
       en: Modification date
       nl: Wijzigingsdatum
     preset: datetime_flex
+    solr: {type: date}
     help_text: Date on which the dataset series was changed.
     filter_help_text:
       en: Use this filter to search dataset series by modification date.
       nl: Gebruik deze filter om datasetreeksen op wijzigingsdatum te zoeken.
     facet_key: modified
 
+  - field_name: owner_org
+    label: Organization
+    preset: dataset_organization
+    help_text: The CKAN organization the dataset series belongs to.
+
   - field_name: publisher
+    agent: true
+    solr: {flatten: [name, email, url, type, identifier]}
     label: Publisher
     repeating_label: Publisher
     repeating_once: true
@@ -123,11 +118,15 @@ dataset_fields:
 
       - field_name: publisher_note
         label: Publisher note
+        preset: fluent_markdown
+        help_text: A description of the activities of the agent.
 
       - field_name: publisher_type
+        translate: true
         label: Publisher type
 
       - field_name: type
+        translate: true
         label: Type
 
       - field_name: url
@@ -135,21 +134,38 @@ dataset_fields:
         display_snippet: link.html
     help_text: Entity responsible for ensuring the coherency of the dataset series.
 
-  - field_name: owner_org
-    label: Organization
-    preset: dataset_organization
-    help_text: The CKAN organization the dataset series belongs to.
-
   - field_name: issued
     label:
       en: Release date
       nl: Releasedatum
     preset: datetime_flex
+    solr: {type: date}
     help_text: Date of formal issuance of the dataset series. This is the moment when the dataset series was established as a managed resource.
     filter_help_text:
       en: Use this filter to search dataset series by release date.
       nl: Gebruik deze filter om datasetreeksen op releasedatum te zoeken.
     facet_key: issued
+
+  - field_name: series_order_field
+    preset: dataset_series_order
+    help_text: If the series is ordered, the field in the member datasets that will be used for sorting.
+
+  - field_name: series_order_type
+    preset: dataset_series_order_type
+    help_text: The type of sorting that needs to be performed on series members.
+
+  - field_name: spatial_coverage
+    solr: {flatten: [uri]}
+    label: Spatial coverage
+    repeating_subfields:
+      - field_name: uri
+        translate: true
+        label: URI
+
+      - field_name: text
+        label: Label
+
+    help_text: A geographic region that is covered by the dataset series.
 
   - field_name: temporal_coverage
     label: Temporal coverage
@@ -163,12 +179,9 @@ dataset_fields:
         preset: datetime_flex
     help_text: The temporal period or periods the dataset series covers.
 
-  - field_name: series_order_field
-    preset: dataset_series_order
-    help_text: If the series is ordered, the field in the member datasets that will be used for sorting.
-
-  - field_name: series_order_type
-    preset: dataset_series_order_type
-    help_text: The type of sorting that needs to be performed on series members.
+  - field_name: name
+    label: URL
+    preset: dataset_slug
+    form_placeholder: eg. my-dataset-series
 
 resource_fields: []

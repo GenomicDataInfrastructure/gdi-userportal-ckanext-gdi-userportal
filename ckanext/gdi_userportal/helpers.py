@@ -10,6 +10,8 @@ from typing import Any
 
 import ckan.plugins.toolkit as tk
 
+from ckanext.gdi_userportal import conformance_service
+
 
 def _ensure_data_dict(data: dict[str, Any] | None, package_id: str | None) -> dict[str, Any]:
     """Return a dataset dict for the current helper call.
@@ -72,6 +74,25 @@ def _is_missing_value(value: Any) -> bool:
     return False
 
 
+def is_redundant_translation(field_name: str, entry: dict[str, Any] | None) -> bool:
+    """Whether ``<name>_translated`` only repeats the plain ``<name>`` of the same entry.
+
+    The display shows both for a language map; with one language that equals the plain value
+    the second row says nothing new.
+    """
+    suffix = "_translated"
+    if not isinstance(entry, dict) or not field_name.endswith(suffix):
+        return False
+
+    translated = entry.get(field_name)
+    plain = entry.get(field_name[: -len(suffix)])
+    if not isinstance(translated, dict) or not isinstance(plain, str) or not plain.strip():
+        return False
+
+    texts = {v.strip() for v in translated.values() if isinstance(v, str) and v.strip()}
+    return texts <= {plain.strip()}
+
+
 def scheming_missing_required_fields(
     pages: list[dict[str, Any]],
     data: dict[str, Any] | None = None,
@@ -80,8 +101,8 @@ def scheming_missing_required_fields(
     """Return a list of missing required fields grouped per form page.
 
     This helper acts as the base implementation expected by
-    ``ckanext-fluent``.  It mirrors the behaviour from the forked
-    ckanext-scheming version previously used in this project and makes sure
+    ``ckanext-fluent``.  It mirrors the behaviour of the forked
+    ckanext-scheming version and makes sure
     chained helpers can extend the result again.
     """
     data_dict = _ensure_data_dict(data, package_id)
@@ -113,5 +134,110 @@ def scheming_missing_required_fields(
     return missing_per_page
 
 
+SHOW_EMPTY_PROPERTIES = "ckanext.gdi_userportal.show_empty_properties"
+
+
+def show_empty_properties() -> bool:
+    """Whether the display templates also list the properties that have no value.
+
+    Off by default: a page lists what the dataset holds. Switched on, every property the schema
+    defines gets a row, with a dash when it is empty, to see what the schema, the form and the
+    harvest can hold.
+    """
+    return tk.asbool(tk.config.get(SHOW_EMPTY_PROPERTIES, False))
+
+
+_SOURCE_PROFILES_CACHE = "_gdi_source_profiles"
+
+
+def _source_profiles(source_ids) -> dict[str, str | None]:
+    """``{harvest source id: metadata_profile or None}`` for the sources that exist.
+
+    A page asks once per dataset or distribution it shows, so the answers are kept for the request.
+    """
+    from flask import g, has_app_context
+    from ckan import model
+    from ckanext.gdi_userportal import profile_visibility
+
+    ids = {source_id for source_id in source_ids if source_id}
+    cache = g.setdefault(_SOURCE_PROFILES_CACHE, {}) if has_app_context() else {}
+    unknown = ids - cache.keys()
+    if unknown:
+        found = profile_visibility.source_profiles(model.Session, unknown)
+        cache.update({source_id: (source_id in found, found.get(source_id)) for source_id in unknown})
+    return {source_id: cache[source_id][1] for source_id in ids if cache[source_id][0]}
+
+
+_CONFORMANCE_VISIBLE_CACHE = "_gdi_conformance_visible"
+
+
+def can_see_conformance() -> bool:
+    """Whether the current user is shown the metadata profile conformance of datasets and distributions.
+
+    Sysadmins and users who can create datasets in an organization (editors and admins). Conformance is a data
+    quality signal for the people who can fix a record: a visitor reading the catalogue gets nothing about it.
+    The answer is kept for the request, because a list page asks once per dataset. Any failure counts as no.
+    """
+    from flask import g, has_app_context
+
+    if has_app_context() and _CONFORMANCE_VISIBLE_CACHE in g:
+        return g._gdi_conformance_visible
+    visible = _is_editor_or_sysadmin()
+    if has_app_context():
+        g._gdi_conformance_visible = visible
+    return visible
+
+
+def _is_editor_or_sysadmin() -> bool:
+    user = tk.current_user
+    if user is None or getattr(user, "is_anonymous", True):
+        return False
+    if getattr(user, "sysadmin", False):
+        return True
+    try:
+        organizations = tk.get_action("organization_list_for_user")(
+            {"user": user.name}, {"permission": "create_dataset"}
+        )
+    except Exception:  # a badge must not break a page; no organization lookup, no badge
+        return False
+    return bool(organizations)
+
+
+def profile_conformance(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The conformance of a dataset or dataset series to the metadata profiles it comes from.
+
+    For the dataset, series and search pages; see ``conformance_service.page_indicator``. None when there is
+    nothing to show, ``{"error": True}`` when it cannot be computed; never raises.
+    """
+    return conformance_service.page_indicator(record, tk.config, _source_profiles)
+
+
+def resource_conformance(dataset: dict[str, Any] | None, resource: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The same for one distribution of ``dataset``, labelled sample or analytics where it is one.
+
+    See ``conformance_service.resource_indicator``. None when there is nothing to show, ``{"error": True}`` when it
+    cannot be computed; never raises.
+    """
+    return conformance_service.resource_indicator(dataset, resource, tk.config, _source_profiles)
+
+
+def empty_property_scope(record: dict[str, Any] | None, section: str) -> frozenset[str] | None:
+    """The fields of ``section`` (``dataset_fields`` or ``resource_fields``) a page lists as empty for ``record``.
+
+    Only used when ``show_empty_properties`` is on. None means every field of the schema; see
+    ``conformance_service.empty_property_scope``. Never raises.
+    """
+    return conformance_service.empty_property_scope(record, section, tk.config, _source_profiles)
+
+
 def get_helpers() -> dict[str, Any]:
-    return {"scheming_missing_required_fields": scheming_missing_required_fields}
+    return {
+        "gdi_empty_property_scope": empty_property_scope,
+        "gdi_can_see_conformance": can_see_conformance,
+        "gdi_profile_conformance": profile_conformance,
+        "gdi_resource_conformance": resource_conformance,
+        "scheming_missing_required_fields": scheming_missing_required_fields,
+        "gdi_show_empty_properties": show_empty_properties,
+        "gdi_is_blank_value": _is_missing_value,
+        "gdi_is_redundant_translation": is_redundant_translation,
+    }

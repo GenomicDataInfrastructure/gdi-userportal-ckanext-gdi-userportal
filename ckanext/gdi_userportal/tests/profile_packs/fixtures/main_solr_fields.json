@@ -1,0 +1,431 @@
+{
+ "_comment": "The Solr fields that solr/schema.xml of main (f1709a2) declared and that the sync derives from the dataset schema now, as main declared them. test_solr_schema.py compares the derived fields with these, so a change of a default cannot change how an existing core indexes a field without somebody saying so.",
+ "fields": {
+  "access_rights": {
+   "indexed": true,
+   "multiValued": false,
+   "name": "access_rights",
+   "stored": true,
+   "type": "string"
+  },
+  "alternate_identifier": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "alternate_identifier",
+   "stored": true,
+   "type": "string"
+  },
+  "analytics": {
+   "indexed": false,
+   "multiValued": true,
+   "name": "analytics",
+   "stored": true,
+   "type": "string"
+  },
+  "applicable_legislation": {
+   "indexed": false,
+   "multiValued": true,
+   "name": "applicable_legislation",
+   "stored": true,
+   "type": "string"
+  },
+  "code_values": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "code_values",
+   "stored": true,
+   "type": "string"
+  },
+  "coding_system": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "coding_system",
+   "stored": true,
+   "type": "string"
+  },
+  "conforms_to": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "conforms_to",
+   "stored": true,
+   "type": "string"
+  },
+  "contact_point_email": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "contact_point_email",
+   "stored": true,
+   "type": "string"
+  },
+  "contact_point_identifier": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "contact_point_identifier",
+   "stored": true,
+   "type": "string"
+  },
+  "contact_point_name": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "contact_point_name",
+   "stored": true,
+   "type": "string"
+  },
+  "contact_point_uri": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "contact_point_uri",
+   "stored": true,
+   "type": "string"
+  },
+  "contact_point_url": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "contact_point_url",
+   "stored": true,
+   "type": "string"
+  },
+  "creator_country": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "creator_country",
+   "stored": true,
+   "type": "string"
+  },
+  "creator_email": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "creator_email",
+   "stored": true,
+   "type": "string"
+  },
+  "creator_identifier": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "creator_identifier",
+   "stored": true,
+   "type": "string"
+  },
+  "creator_name": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "creator_name",
+   "stored": true,
+   "type": "string"
+  },
+  "creator_type": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "creator_type",
+   "stored": true,
+   "type": "string"
+  },
+  "creator_uri": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "creator_uri",
+   "stored": true,
+   "type": "string"
+  },
+  "creator_url": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "creator_url",
+   "stored": true,
+   "type": "string"
+  },
+  "distribution": {
+   "indexed": false,
+   "multiValued": true,
+   "name": "distribution",
+   "stored": true,
+   "type": "string"
+  },
+  "documentation": {
+   "indexed": false,
+   "multiValued": true,
+   "name": "documentation",
+   "stored": true,
+   "type": "string"
+  },
+  "frequency": {
+   "indexed": true,
+   "multiValued": false,
+   "name": "frequency",
+   "stored": true,
+   "type": "string"
+  },
+  "has_version": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "has_version",
+   "stored": true,
+   "type": "string"
+  },
+  "health_category": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "health_category",
+   "stored": true,
+   "type": "string"
+  },
+  "health_theme": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "health_theme",
+   "stored": true,
+   "type": "string"
+  },
+  "identifier": {
+   "indexed": true,
+   "multiValued": false,
+   "name": "identifier",
+   "stored": true,
+   "type": "string"
+  },
+  "is_referenced_by": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "is_referenced_by",
+   "stored": true,
+   "type": "string"
+  },
+  "issued": {
+   "docValues": true,
+   "indexed": true,
+   "multiValued": false,
+   "name": "issued",
+   "stored": true,
+   "type": "date"
+  },
+  "language": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "language",
+   "stored": true,
+   "type": "string"
+  },
+  "legal_basis": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "legal_basis",
+   "stored": true,
+   "type": "string"
+  },
+  "max_typical_age": {
+   "docValues": true,
+   "indexed": true,
+   "multiValued": false,
+   "name": "max_typical_age",
+   "stored": false,
+   "type": "pint"
+  },
+  "min_typical_age": {
+   "docValues": true,
+   "indexed": true,
+   "multiValued": false,
+   "name": "min_typical_age",
+   "stored": false,
+   "type": "pint"
+  },
+  "modified": {
+   "docValues": true,
+   "indexed": true,
+   "multiValued": false,
+   "name": "modified",
+   "stored": true,
+   "type": "date"
+  },
+  "number_of_records": {
+   "docValues": true,
+   "indexed": true,
+   "multiValued": false,
+   "name": "number_of_records",
+   "stored": false,
+   "type": "long"
+  },
+  "number_of_unique_individuals": {
+   "docValues": true,
+   "indexed": true,
+   "multiValued": false,
+   "name": "number_of_unique_individuals",
+   "stored": false,
+   "type": "long"
+  },
+  "personal_data": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "personal_data",
+   "stored": true,
+   "type": "string"
+  },
+  "population_coverage": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "population_coverage",
+   "stored": true,
+   "type": "string"
+  },
+  "provenance": {
+   "indexed": true,
+   "multiValued": false,
+   "name": "provenance",
+   "stored": true,
+   "type": "string"
+  },
+  "publisher_country": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "publisher_country",
+   "stored": true,
+   "type": "string"
+  },
+  "publisher_email": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "publisher_email",
+   "stored": true,
+   "type": "string"
+  },
+  "publisher_identifier": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "publisher_identifier",
+   "stored": true,
+   "type": "string"
+  },
+  "publisher_name": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "publisher_name",
+   "stored": true,
+   "type": "string"
+  },
+  "publisher_type": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "publisher_type",
+   "stored": true,
+   "type": "string"
+  },
+  "publisher_uri": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "publisher_uri",
+   "stored": true,
+   "type": "string"
+  },
+  "publisher_url": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "publisher_url",
+   "stored": true,
+   "type": "string"
+  },
+  "purpose": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "purpose",
+   "stored": true,
+   "type": "string"
+  },
+  "qualified_relation_relation": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "qualified_relation_relation",
+   "stored": true,
+   "type": "string"
+  },
+  "qualified_relation_role": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "qualified_relation_role",
+   "stored": true,
+   "type": "string"
+  },
+  "qualified_relation_uri": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "qualified_relation_uri",
+   "stored": true,
+   "type": "string"
+  },
+  "quality_annotation_body": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "quality_annotation_body",
+   "stored": true,
+   "type": "string"
+  },
+  "quality_annotation_motivated_by": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "quality_annotation_motivated_by",
+   "stored": true,
+   "type": "string"
+  },
+  "quality_annotation_target": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "quality_annotation_target",
+   "stored": true,
+   "type": "string"
+  },
+  "retention_period_end": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "retention_period_end",
+   "stored": true,
+   "type": "string"
+  },
+  "retention_period_start": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "retention_period_start",
+   "stored": true,
+   "type": "string"
+  },
+  "sample": {
+   "indexed": false,
+   "multiValued": true,
+   "name": "sample",
+   "stored": true,
+   "type": "string"
+  },
+  "spatial_coverage_uri": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "spatial_coverage_uri",
+   "stored": true,
+   "type": "string"
+  },
+  "theme": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "theme",
+   "stored": true,
+   "type": "string"
+  },
+  "uri": {
+   "indexed": true,
+   "multiValued": false,
+   "name": "uri",
+   "stored": true,
+   "type": "string"
+  },
+  "vocab_qualified_attribution_agent_name": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "vocab_qualified_attribution_agent_name",
+   "stored": true,
+   "type": "string"
+  },
+  "vocab_qualified_attribution_role": {
+   "indexed": true,
+   "multiValued": true,
+   "name": "vocab_qualified_attribution_role",
+   "stored": true,
+   "type": "string"
+  }
+ }
+}
