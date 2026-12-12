@@ -12,6 +12,189 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [v1.15.0] - 2026-12-12
+
+### Added
+- feat: check a record against the profile recorded on it by @Quinten in 64e9967
+- feat: hide datasets by the profile recorded on them, in lists too by @Quinten in 84ce525
+- feat: sync the Solr schema in one request and retry when a replica got in first by @Quinten in 0519fdd
+- feat: show conformance badges to sysadmins and editors only by @Quinten in 401288c
+- feat: show every schema field in enhanced_package_show, empty when unset by @Quinten in 671dade
+- feat: remove leftover fields from the Solr core in sync by @Quinten in 6cf5539
+- feat: default the form languages to the locales the catalogue offers by @Quinten in cb11a95
+- feat: give a harvester the terms of a dataset that have a label by @Quinten in 624544f
+- feat: make the Solr fields of the datasets from the dataset schema by @Quinten in ddd696c
+- feat: search the values and labels of every field as free text by @Quinten in 92e5205
+- feat: save datasets without the fields that hold nothing by @Quinten in 4a6778b
+- feat: translate and shape agents as the schema says by @Quinten in 6fc1e6b
+- feat: index what the solr key of a field says by @Quinten in 7259c77
+- feat: group the contact details of a gdi_current agent under a contact point by @Quinten in 0306b18
+- feat: label a plain distribution in the resource list like a sample by @Quinten in 0c373ee
+- feat: list empty properties only for the profile of the harvest source by @Quinten in 4a33ed6
+- feat: check each record against the profile it comes from by @Quinten in 98af590
+- feat: add R8 conformance rules for distributions and series by @Quinten in 09284a0
+- feat: show profile conformance on dataset pages and lists by @Quinten in 509ea20
+- feat: report datasets that do not conform to the enabled profiles by @Quinten in 7bc1fef
+- feat: infer Solr types, add a solr override and check flattened fields by @Quinten in 8e1bfba
+- feat: derive Solr fields from the dataset schema and sync the core by @Quinten in 4b25e57
+- feat: order the gdi_current schemas alphabetically, title and description first by @Quinten in 17201f0
+- feat: parse an S3 source with the profile it names by @Quinten in feda4fb
+- feat: hide datasets of a harvest source whose profile is not enabled by @Quinten in 60fc6c5
+- feat: configure the form languages with GDI_METADATA_FORM_LANGUAGES by @Quinten in 59baa23
+- feat: make the R8 data service title and description multilingual by @Quinten in 94f221d
+- feat: order the R8 data service subfields alphabetically by @Quinten in 2469d0c
+- feat: give R8 a checksum entity and a controlled availability by @Quinten in a3cf739
+- feat: widen R8 distribution cardinalities, order R8 schemas by label by @Quinten in f093dfb
+- feat: optionally list the properties that have no value by @Quinten in c9f3707
+- feat: name the R8 distribution properties as R8 does by @Quinten in 317464d
+- feat: make the R8 opening hours multilingual with several frequencies by @Quinten in 85da354
+- feat: make the landing page and type of an R8 dataset lists by @Quinten in ce5e0d5
+- feat: align the R8 schema with the R8 property names and cardinalities by @Quinten in 7098617
+- feat: show nested lists, one-value fields and contact points clearly by @Quinten in b55e15b
+- feat: let a pack override keys of a field it defines by @Quinten in 08291cc
+- feat: let an R8 relationship hold several relations and roles by @Quinten in 4d4cf6a
+- feat: give R8 its own series schema and a distribution policy by @Quinten in 5835d65
+- feat: show only populated model properties on dataset pages by @Quinten in 7024479
+- feat: add a command to prune the extras of retired metadata profiles by @Quinten in 9e5ab5b
+- feat: compute the conformance of a dataset to the enabled metadata profiles by @Quinten in e33854f
+- feat: add the R8 contact point, opening hours and data service documentation by @Quinten in fac84d8
+- feat: add the healthdcat_r8 pack with the R8 dataset fields by @Quinten in 6e9d844
+- feat: add metadata profile registry and schema generator by @Quinten in 543d28b
+
+
+### Changed
+- ci: sync the profile pack fields into the test Solr and keep loggers enabled by @Bruno Pacheco in d56b3f8
+- ci: test against the dcat v2.6.1 release by @Bruno Pacheco in 9899264
+- ci: test against the dcat v2.6.1 release by @Bruno Pacheco in f7fb24b
+- ci: test against the dcat v2.6.1 release by @Bruno Pacheco in 8b3fcb6
+- ci: test against the dcat v2.6.0 release by @Bruno Pacheco in 4717800
+- ci: test against the dcat v2.6.0 release by @Bruno Pacheco in 3402895
+- ci: test against the dcat v2.6.0 release by @Bruno Pacheco in 3ef5a93
+- chore(deps): update botocore monorepo to v1.44.23 by @Renovate Bot in aa19849
+- test: expect the shared contact point fields in the R8 Solr flatten set by @Quinten in f009080
+- test: create, read and update a dataset in every supported mode through CKAN by @Quinten in 68f7622
+- chore(deps): update registry.access.redhat.com/ubi9-minimal docker tag to v1796882034 by @Renovate Bot in 25049fd
+- refactor: index every dataset type, drop vocab_dcat_type and all_values by @Quinten in a26e55a
+- docs: restore the two TODOs about the dcat_type vocabulary and the language validator by @Quinten in 240baaa
+- docs: restore why the baselines and the seed exist by @Quinten in f6caf1b
+- docs: note that schema.xml copies vocab_* into the free text whatever text says by @Quinten in 6637f26
+- docs: say in the R8 pack which mode lists which pack first by @Quinten in f3fe192
+- docs: state the supported profile modes and the limits of the hide and of the export by @Quinten in 3c4b338
+- test: commit the R8 cardinality rules and check the conformance file against them by @Quinten in 6b7c563
+- test: check that the sync adds the status field to a core that has none by @Quinten in b03c020
+- chore(deps): update opentelemetry monorepo to v1.46.1 (minor) (#515) by @LNDS-Sysadmins in f1709a2
+- chore(deps): update botocore monorepo to v1.44.20 (#509) by @LNDS-Sysadmins in 663df79
+- chore(deps): update opentelemetry monorepo (#511) by @LNDS-Sysadmins in fdb4c22
+- chore(deps): update astral-sh/setup-uv action to v10.4.2 (#513) by @LNDS-Sysadmins in 272a559
+- chore(deps): update registry.access.redhat.com/ubi9-minimal docker tag to v1796160851 (#514) by @LNDS-Sysadmins in c35d522
+- docs: correct the requirements note, the cleanup scope and a test docstring by @Quinten in 0d700aa
+- test: pin the free text and the marks of the recorded fields by @Quinten in 21eb5b3
+- test: pin the non-JSON text that starts like a list by @Quinten in 6b886a5
+- refactor: remove the unused JSON helper and collapse the *_all loops by @Quinten in ed94d8e
+- perf: build the translation plans once per schema, fill the show only by @Quinten in 6433196
+- test: cover the solr block, the indexing, the series chain and the lookup by @Quinten in 20c3a97
+- test: drop a dead branch and tighten a vacuous hex assertion by @Quinten in ed10a2f
+- test: pin the R8 merge against the static gdi_current schema by @Quinten in 2104d8f
+- perf: narrow the harvest source scan to configs that name a profile by @Quinten in 7b03b5c
+- docs: list every source of the Solr free text by @Quinten in bbfd758
+- docs: say what the leftover rule is, without the history by @Quinten in 4e5f9df
+- docs: point the R8 pack comment at the profile packs README by @Quinten in 56dcc28
+- docs: tidy the profile packs README and correct its indexing claims by @Quinten in c2ae652
+- docs: describe the migration startup and file names that exist by @Quinten in e83d245
+- docs: rewrite the README setup, config and search sections by @Quinten in 835f0bf
+- docs: drop history from comments and test docstrings by @Quinten in 181ec6d
+- docs: state the conformance and prune decisions in the docstrings by @Quinten in a34c463
+- refactor: index theme URIs and keywords from the schema, not plugin.py by @Quinten in 0cecd07
+- docs: drop the Solr comments from the schemas by @Quinten in 1df51a3
+- chore: remove the unused post variant of enhanced_package_search by @Quinten in 865769e
+- refactor: read the dataset schema through one module by @Quinten in 6a5193c
+- test: record how real datasets are indexed and translated by @Quinten in 08bd04d
+- chore(deps): update docker.io/solr docker tag to v10.1.0 (#484) by @LNDS-Sysadmins in f34cd22
+- chore(deps): update botocore monorepo to v1.44.12 (#480) by @LNDS-Sysadmins in 7a61f91
+- chore(deps): update oras-project/setup-oras action to v2.0.4 (#504) by @LNDS-Sysadmins in de66db2
+- chore(deps): update astral-sh/setup-uv action to v10.4.0 (#506) by @LNDS-Sysadmins in 788b374
+- chore(deps): update registry.access.redhat.com/ubi9-minimal docker tag to v1795198241 (#507) by @LNDS-Sysadmins in b5aba65
+- chore(deps): update sonarsource/sonarqube-scan-action action to v8.5.1 (#508) by @LNDS-Sysadmins in 1d9dba0
+- chore(deps): update opentelemetry monorepo (#488) by @LNDS-Sysadmins in 6d542a4
+- chore(deps): update botocore monorepo to v1.44.5 (#494) by @LNDS-Sysadmins in ded9a78
+- chore(deps): update sonarsource/sonarqube-scan-action action to v8.5.0 (#482) by @LNDS-Sysadmins in d9e61e7
+- chore(deps): update oras-project/setup-oras action to v2.0.3 (#483) by @LNDS-Sysadmins in f2efec3
+- chore(deps): update astral-sh/setup-uv action to v10.3.3 (#485) by @LNDS-Sysadmins in 38060f8
+- chore(deps): update docker/login-action action to v4.8.0 (#492) by @LNDS-Sysadmins in e370655
+- chore(deps): update eclipse-temurin docker tag to v21.0.13_9-jdk (#487) by @LNDS-Sysadmins in 756c600
+- chore: add licence headers to the conformance templates by @Quinten in 2b89fef
+- docs: describe the profile scope of the empty properties by @Quinten in ea905a4
+- docs: describe per-source conformance and the class rules by @Quinten in 8202c0d
+- docs: describe the conformance service and where it shows by @Quinten in 98b1a04
+- chore: add licence headers to the R8 conformance rules and the display templates by @Quinten in befb443
+- docs: describe the conformance rules and the prune rule of the profile packs by @Quinten in 04728ed
+- docs: describe the healthdcat_r8 pack and the pack order by @Quinten in 4e88499
+- refactor: split pack fragments at publisher, hdab and access services by @Quinten in a1dd1ed
+- test: compare the generated gdi_current schema to the static schema by @Quinten in 343e941
+- refactor: move the dataset schema into gdi_current profile pack fragments by @Quinten in a4bba97
+- chore(deps): update dependency opentelemetry-api to v1.45.1 [security] (#477) by @LNDS-Sysadmins in ccf6ea2
+- chore(deps): update botocore monorepo to v1.43.118 (#467) by @LNDS-Sysadmins in 812c183
+- chore(deps): update opentelemetry monorepo to v1.45.1 (minor) (#453) by @LNDS-Sysadmins in 064892d
+- chore(deps): update docker/login-action action to v4.7.0 (#479) by @LNDS-Sysadmins in f4f1bb6
+- chore(deps): update eclipse-temurin docker tag to v21.0.12_8-jdk (#478) by @LNDS-Sysadmins in f4c8f9c
+- doc: update CHANGELOG.md for v1.14.5 (#476) by @github-actions[bot] in 8b013ae
+
+
+### Fixed
+- fix(solr): keep only the Jetty stopgap on Solr 10.1.0 by @Bruno Pacheco in 05e1f85
+- chore: add the REUSE license of the main Solr fields fixture by @Bruno Pacheco in 66504e4
+- fix: use the gdi_current contact point in the R8 pack by @Quinten in b60ddbb
+- fix: list only applicable profiles as conformant in the conformance action by @Quinten in 4ed0d4b
+- refactor: clean blank values through package_patch, not SQL by @Quinten in e4963db
+- fix: look up term labels only for the fields that say translate by @Quinten in c26576e
+- fix: keep the extras of hidden datasets out of prune --delete and record the change by @Quinten in 0ccd3cb
+- fix: derive the fields main declared with the definitions main gave them by @Quinten in 4eb5410
+- fix: build the conformance texts as whole translatable strings by @Quinten in 4088a2a
+- fix: log every conformance failure at warning and raise it in the tests by @Quinten in 73a59b9
+- fix: add a field that only stops being indexed over the catch-all without a reindex by @Quinten in 687a7f5
+- fix: keep no Solr field for any ckanext-fluent field of objects by @Quinten in 634a463
+- fix: name the labels-missing marker so the free text does not copy it by @Quinten in fdc1889
+- fix: do not say the core has the wanted schema when changes were refused by @Quinten in 11a19ba
+- fix: show a harvested value that is not an http(s) URL as text, not as a link by @Quinten in 1492433
+- fix: do not write the language fallback back when a dataset is read for an update by @Quinten in a01a779
+- fix: keep None for a translated field a search row lacks by @Quinten in 2f9fe8f
+- fix: index the values 0 and False by @Quinten in fd44fad
+- fix: mark datasets indexed without their term labels by @Quinten in 53bab36
+- fix: cap the listed items of the conformance report action by @Quinten in 06b651c
+- fix: fail clean-blank-values when a reindex or a read fails by @Quinten in 29199e5
+- fix: leave CKAN core dataset columns out of the retired-field report by @Quinten in ffcfb5e
+- fix: count only the records a report checked against a profile by @Quinten in 3c88bf2
+- fix: fail the prune command when a dataset could not be reindexed by @Quinten in f1d5345
+- fix: show an unavailable indicator and log, not hide, a conformance failure by @Quinten in ae00384
+- fix: raise when the dataset schema cannot be read by @Quinten in d2ce9f5
+- fix: hide datasets of retired profiles for every package_show call by @Quinten in cc716d5
+- fix: fail fast on a Solr 4xx and report a partial sync by @Quinten in 0225505
+- fix: anonymise the person in the indexing corpus by @Quinten in afff2d5
+- fix: refuse a type or index-structure change on a live Solr field by @Quinten in a2b75e4
+- fix: send every schema.xml attribute in a Solr replace-field by @Quinten in 77dc92a
+- fix(solr): do not index the status of a harvest source by @Claude in e5dfbf6
+- docs: fix yaml and schema.xml comments and the checksum help text by @Quinten in e6e85cf
+- chore: add a licence sidecar to the indexing corpus fixture by @Quinten in 957a8a7
+- fix: mark R8 custodian and hdab_coordinator as agents by @Quinten in 7e6cd3f
+- fix: make the publisher note of a dataset series multilingual by @Quinten in 3d518f0
+- fix: require the access URL and the series title and description in R8 by @Quinten in 86ffd58
+- fix: store no in_series for a dataset that is in no series, in gdi_current too by @Quinten in 2008661
+- fix: store nothing for an R8 dataset that is in no series by @Quinten in 8b93838
+- fix: fall back to the available language for empty fluent values by @Quinten in a1b1feb
+- fix: index lists in the landing page, type, relation and role fields by @Quinten in e308e6f
+- fix: make the R8 contact point and location conform to R8 by @Quinten in bf4816e
+- fix: limit the R8 pack to the properties of the R8 model by @Quinten in 9518d0c
+- fix: label the R8 opening hours and variables texts without translations by @Quinten in e591231
+- fix: keep the legacy publisher fields out of the R8 pack by @Quinten in 7a3246f
+- fix: report an unknown profile before a main profile mismatch by @Quinten in 880bc94
+- fix: emit scheming presets together with the generated schema by @Quinten in 7e56c59
+
+
+### Removed
+- docs: remove template stubs and broken links from CONTRIBUTING by @Quinten in d40dd2b
+- docs: drop the reference to the removed R8 gap analysis by @Quinten in 1b34bca
+
+
 ## [v1.14.5] - 2026-10-24
 
 ### Changed
