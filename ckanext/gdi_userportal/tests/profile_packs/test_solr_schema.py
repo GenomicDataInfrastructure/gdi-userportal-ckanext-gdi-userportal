@@ -441,6 +441,24 @@ def test_a_replace_sends_the_whole_definition_of_the_field(solr, base):
     assert commands[0][1]["default"] == "NOW"
 
 
+def test_the_status_of_a_harvest_source_is_not_indexed(solr, base):
+    # ckanext-harvest indexes the JSON of the last job (up to 20 gather and 20 object errors) into "status". The
+    # catch-all dynamic field would index it as one string term, and Solr rejects a term over 32766 bytes.
+    assert base.dynamic_fields["*"]["indexed"] is True
+    assert base.fields["status"]["indexed"] is False
+
+
+def test_the_sync_adds_the_status_field_to_a_core_that_only_has_the_catch_all(solr, base):
+    # an existing core keeps its managed-schema, so the field reaches it through the Schema API
+    live = solr.SolrSchema(fields={}, dynamic_fields={"*": dict(base.dynamic_fields["*"])}, field_types=set(base.field_types))
+    wanted = solr.SolrSchema(fields={"status": dict(base.fields["status"])}, field_types=set(base.field_types))
+
+    commands, problems = solr.plan(wanted, live)
+
+    assert problems == []
+    assert commands == [("add-field", base.fields["status"])]
+
+
 # -- the difference with a running core --------------------------------------------------------------
 
 
