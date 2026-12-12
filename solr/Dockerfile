@@ -8,10 +8,10 @@
 # Temurin build is published, replace it with the patched RHEL store
 # (ca-certificates from RHSA-2026:88459) and fail the build if either distrusted
 # root is present. The Temurin stage is only used for keytool.
-FROM registry.access.redhat.com/ubi9-minimal:1792742129 AS rhel-ca
+FROM registry.access.redhat.com/ubi9-minimal:1796160851 AS rhel-ca
 RUN microdnf update -y ca-certificates && microdnf clean all
 
-FROM eclipse-temurin:21.0.12_8-jdk@sha256:92a2a4d7a928d057e7bd999c418d66c26a34eb9a0442f3ab67721c3f88110b2d AS truststore
+FROM eclipse-temurin:21.0.13_9-jdk@sha256:db5cc6341a1d7bc40cdb51e1f0d9824f3bb2cc8107d29da421dc4df7d11f05f1 AS truststore
 COPY --from=rhel-ca /etc/pki/ca-trust/extracted/java/cacerts /tmp/cacerts
 # keytool output goes to a file first, so a keytool failure fails the build
 # instead of being masked by the pipeline (sh has no pipefail).
@@ -25,7 +25,7 @@ RUN keytool -list -v -keystore /tmp/cacerts -storepass changeit > /tmp/list \
 # Fixed versions of the Jetty, Jackson, Netty and ZooKeeper jars bundled in Solr 10.0.0, downloaded from
 # Maven Central and checked against the SHA-256 pinned in bundled-libs.txt. Stopgap until an official
 # Solr release ships them.
-FROM docker.io/solr:10.0.0-slim AS bundled-libs
+FROM docker.io/solr:10.1.0-slim AS bundled-libs
 USER root
 COPY bundled-libs.txt /tmp/bundled-libs.txt
 RUN set -eu; mkdir /libs; \
@@ -34,7 +34,7 @@ RUN set -eu; mkdir /libs; \
       echo "$sha  /libs/${path##*/}" | sha256sum -c -; \
     done
 
-FROM docker.io/solr:10.0.0-slim
+FROM docker.io/solr:10.1.0-slim
 
 EXPOSE 8983
 

@@ -189,7 +189,8 @@ FLATTENED = {
     "healthdcat_r8": {
         *("publisher_" + sub for sub in ("name", "uri", "email", "url", "type")),
         *("creator_" + sub for sub in ("name", "uri", "type")),
-        *("contact_point_" + sub for sub in ("uri", "email", "url")),
+        # the contact point of a dataset is the same field in both packs
+        *("contact_point_" + sub for sub in ("uri", "name", "email", "identifier", "url")),
         "qualified_relation_uri", "qualified_relation_relation", "qualified_relation_role",
         "quality_annotation_body", "quality_annotation_target", "quality_annotation_motivated_by",
         "retention_period_start", "retention_period_end",

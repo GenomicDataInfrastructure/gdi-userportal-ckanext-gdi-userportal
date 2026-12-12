@@ -10,11 +10,25 @@ of its fields says. The tests that call it use the schema the generator makes fr
 does, instead of a running scheming plugin.
 """
 
+import logging
 from unittest.mock import patch
 
 import pytest
 
 # Imported inside the fixtures: the tests of tests/profile_packs run without CKAN (see its conftest).
+
+
+@pytest.fixture(autouse=True)
+def _loggers_enabled():
+    """
+    Keep every logger enabled, so that ``caplog`` sees what the code logs.
+
+    The migrations of ckanext-harvest (``migrate_db_for("harvest")``) load ``logging.config.fileConfig``, which
+    disables every logger that exists at that moment. The tests that run after it would capture nothing.
+    """
+    for logger in logging.Logger.manager.loggerDict.values():
+        if isinstance(logger, logging.Logger):
+            logger.disabled = False
 
 
 def _patched_schema(profiles):

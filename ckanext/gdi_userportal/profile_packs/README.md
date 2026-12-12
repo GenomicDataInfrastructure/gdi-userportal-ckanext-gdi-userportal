@@ -30,6 +30,13 @@ Both packs can be enabled together; "Supported modes" below says what that gives
 the two packs define differently are declared with `redefines`, and the pack listed first decides which definition is
 used (see "Merging").
 
+The one shared field with more than R8 needs is the contact point of a dataset. R8's `vcard:Kind` shape caps
+`vcard:hasEmail` and `vcard:hasURL` at one each, but is not closed and says nothing against a name or an identifier. A
+narrower R8 field would only drop what a source sends, so the R8 pack uses the same `contact` field as `gdi_current`
+(the fragment `dcat_ap_a`): name, translated name, identifier, e-mail and every contact page. A source that gives a
+contact point several contact pages can therefore export a `vcard:Kind` that R8's SHACL shapes reject. The contact of a
+dataset series and of a data service keep the narrow R8 shape.
+
 ### Supported modes
 
 Both packs share **one** `dataset` type and one generated schema, so a field that both define has one shape, the one
@@ -41,8 +48,8 @@ of the pack listed first. That gives three modes that work:
 | R8 only | `healthdcat_r8` | The R8 model for every dataset. Only for a deployment without `gdi_current` data: a stored `gdi_current` dataset does not validate against the R8 shapes. |
 | gdi_current first, R8 added | `gdi_current healthdcat_r8` | Existing datasets keep their shapes. R8 contributes the 9 fields only it defines (`alternative_title`, `checksum` and `has_policy` of a distribution, `custodian`, `has_structured_data`, `hdab_coordinator`, `related_resource`, `source`, `variables`). |
 
-In the third mode an R8 source is stored in the **`gdi_current` shape** for the 16 fields both packs define differently
-(on the dataset `contact`, `creator`, `publisher`, `hdab`, `in_series`, `spatial_coverage`, `qualified_attribution`,
+In the third mode an R8 source is stored in the **`gdi_current` shape** for the 15 fields both packs define differently
+(on the dataset `creator`, `publisher`, `hdab`, `in_series`, `spatial_coverage`, `qualified_attribution`,
 `qualified_relation`, `was_generated_by`, `url` and `dcat_type`; on a distribution `access_services`, `access_url`,
 `download_url`, `availability` and `rights`). A value that has no place in that shape is dropped on import, with a
 warning where the harvester knows it. So "both" does **not** give an R8 source its full R8 model, and changing the
@@ -63,12 +70,10 @@ service. R8 types an agent with `dct:type` (the `type` subfield) and writes the 
 it is labelled "Description" in R8. In R8 the email and the contact page of a health agent belong to its contact point,
 so the subfield `url` is labelled "Contact page".
 
-**Fields R8 defines differently.** R8 defines `contact`, `spatial_coverage`, `publisher`, `creator`,
+**Fields R8 defines differently.** R8 defines `spatial_coverage`, `publisher`, `creator`,
 `qualified_attribution`, `was_generated_by`, `hdab`, `qualified_relation` and the resource field `access_services`
-differently:
+differently (the contact point of a dataset is the same field in both packs, see above):
 
-- `contact`: a `vcard:Kind` contact point with an email and one contact page (`vcard:hasURL` is at most one), and
-  nothing else.
 - `spatial_coverage`: a location that is an IRI with a geometry, a bounding box and a centroid (no label). It is
   called "Geographical coverage", and `spatial_resolution_in_meters` is called "Spatial resolution" (the IRI keeps the
   unit).

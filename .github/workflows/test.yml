@@ -70,7 +70,7 @@ jobs:
           fi
 
           # DCAT extension maintained for the GDI user portal
-          pip install -e 'git+https://github.com/GenomicDataInfrastructure/gdi-userportal-ckanext-dcat.git@v2.3.4#egg=ckanext-dcat'
+          pip install -e 'git+https://github.com/GenomicDataInfrastructure/gdi-userportal-ckanext-dcat.git@v2.6.1#egg=ckanext-dcat'
           if [ -f "${PIP_SRC}/ckanext-dcat/requirements.txt" ]; then
             pip install -r "${PIP_SRC}/ckanext-dcat/requirements.txt"
           fi
@@ -90,6 +90,17 @@ jobs:
         run: |
           sed -i -e 's/use = config:.*/use = config:\/srv\/app\/src\/ckan\/test-core.ini/' test.ini
           ckan -c test.ini db init
+      - name: Sync the Solr schema of the profile packs
+        # The Solr service runs CKAN's schema. The stack syncs the fields of the enabled packs into its core at
+        # start (profile_packs/solr_schema.py); do the same here, so that the tests index as the stack does.
+        run: |
+          # The one field type of solr/schema.xml that CKAN's schema lacks; the stack's Solr image has it.
+          python3 -c 'import json, os, urllib.request; urllib.request.urlopen(urllib.request.Request(os.environ["CKAN_SOLR_URL"] + "/schema", json.dumps({"add-field-type": {"name": "tdaterange", "class": "solr.DateRangeField"}}).encode(), {"Content-Type": "application/json"}))'
+          python3 -c 'from ckanext.gdi_userportal.profile_packs import generator; generator.generate("gdi_current healthdcat_r8", "gdi_current", "/tmp/profiles")'
+          python3 -m ckanext.gdi_userportal.profile_packs.solr_schema sync \
+            --dataset-schema /tmp/profiles/dataset.yaml \
+            --dataset-schema ckanext/gdi_userportal/scheming/schemas/dataset_series_multilingual.yaml \
+            --solr-url "$CKAN_SOLR_URL" --allow-replace
       - name: Run tests
         run: |
           pytest --ckan-ini=test.ini --cov=ckanext.gdi_userportal --disable-warnings ckanext/gdi_userportal
@@ -100,7 +111,7 @@ jobs:
         run: apt-get update && apt-get install -y unzip 
       - name: SonarQube Scan
         if: github.actor != 'dependabot[bot]'
-        uses: SonarSource/sonarqube-scan-action@d209202bc7d53ff1cc128f7f907dac145c9d6ae9 # v8.3.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           skipSignatureVerification: true
         env:

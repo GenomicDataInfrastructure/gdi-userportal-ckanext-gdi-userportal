@@ -18,7 +18,7 @@
 name: healthdcat_r8
 fragments:
   - core
-  - r8_contact
+  - dcat_ap_a
   - r8_publisher
   - r8_creator
   - dcat_ap_a2
@@ -41,7 +41,6 @@ fragments:
 rdf_profiles:
   - euro_health_dcat_ap_r8
 redefines:
-  - dataset_fields.contact
   - dataset_fields.spatial_coverage
   - dataset_fields.publisher
   - dataset_fields.creator
