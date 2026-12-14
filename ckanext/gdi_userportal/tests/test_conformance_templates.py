@@ -21,7 +21,9 @@ def render(name, *, visible, page=PAGE, resource=None, parent_blocks=("notes", "
     """Render a template; ``ckan_extends`` becomes an extends of an empty parent holding the blocks."""
     source = (TEMPLATES / name).read_text(encoding="utf-8").replace("{% ckan_extends %}", '{% extends "parent" %}')
     parent = "".join("{% block " + block + " %}{% endblock %}" for block in parent_blocks)
-    environment = jinja2.Environment(loader=jinja2.DictLoader({"parent": parent, "t": source}), autoescape=True)
+    environment = jinja2.Environment(
+        loader=jinja2.DictLoader({"parent": parent, "t": source}), autoescape=True, extensions=["jinja2.ext.i18n"]
+    )
     helpers = SimpleNamespace(
         gdi_can_see_conformance=lambda: visible,
         gdi_profile_conformance=lambda record: page,
@@ -32,7 +34,10 @@ def render(name, *, visible, page=PAGE, resource=None, parent_blocks=("notes", "
             asked.append(text)
         return text
 
-    context = {"h": helpers, "_": translate, "pkg": {}, "package": {}, "res": {}}
+    # Newstyle gettext, as CKAN installs it: _() fills its placeholders from its own keyword arguments, so
+    # _('... %(profile)s') % {...} raises KeyError here as it does in CKAN.
+    environment.install_gettext_callables(translate, lambda singular, plural, n: singular if n == 1 else plural, newstyle=True)
+    context = {"h": helpers, "pkg": {}, "package": {}, "res": {}}
     return environment.get_template("t").render(**context)
 
 
