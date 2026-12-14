@@ -42,9 +42,9 @@ pkg - the dataset or dataset series.
             <span class="badge bg-warning text-dark"><i class="fa fa-exclamation-triangle" aria-hidden="true"></i> {{ profile.name }}</span>
             <span class="small text-muted">
               {%- if profile.missing -%}
-                {{ _('does not conform: missing %(fields)s') % {'fields': profile.missing | join(', ')} }}
+                {{ _('does not conform: missing %(fields)s', fields=profile.missing | join(', ')) }}
               {%- elif profile.reason -%}
-                {{ _('does not conform: %(reason)s') % {'reason': profile.reason} }}
+                {{ _('does not conform: %(reason)s', reason=profile.reason) }}
               {%- else -%}
                 {{ _('does not conform') }}
               {%- endif -%}
