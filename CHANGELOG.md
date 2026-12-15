@@ -12,6 +12,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [v1.15.2] - 2026-12-14
+
+### Changed
+- test(templates): render conformance templates with newstyle gettext like CKAN by @Mohammed Aslam in 0d54ad2
+- doc: update CHANGELOG.md for v1.15.1 by @LNDS-Sysadmins in 1fffa53
+
+
+### Fixed
+- fix(templates): pass gettext placeholders as kwargs so conformance badges render by @Mohammed Aslam in f99039d
+
+
 ## [v1.15.1] - 2026-12-12
 
 ### Changed
