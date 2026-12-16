@@ -19,6 +19,7 @@ import pytest
 
 pytest.importorskip("ckan")
 
+from bs4 import BeautifulSoup  # noqa: E402
 from ckan.tests import factories, helpers  # noqa: E402
 
 from ckanext.gdi_userportal.profile_packs import generator  # noqa: E402
@@ -109,3 +110,64 @@ def test_a_stored_dataset_can_be_updated(mode):
 
     assert updated["title_translated"]["en"] == "A new title"
     assert updated["contact"] == shown["contact"]
+
+
+VARIABLES = [
+    {
+        "title_translated": {"en": "A group", "nl": "Een groep"},
+        "tables": [
+            {
+                "title_translated": {"en": "A table"},
+                "columns": [
+                    {
+                        "name": "age",
+                        "title_translated": {"en": "The patient's age"},
+                        "description_translated": {"en": "Age in years"},
+                    }
+                ],
+            }
+        ],
+    }
+]
+
+
+def form_values(html):
+    """What a browser sends when the edit form is saved without a change."""
+    form = BeautifulSoup(html, "html.parser").find("form", id="dataset-edit")
+    values = {}
+    for element in form.find_all(["input", "select", "textarea"]):
+        name = element.get("name")
+        # The script of the form takes the template of a new row out of the page
+        if not name or "REPEATING-INDEX" in name:
+            continue
+        if element.name == "select":
+            chosen = [option.get("value", "") for option in element.find_all("option", selected=True)]
+            if chosen:
+                values[name] = chosen if element.has_attr("multiple") else chosen[0]
+        elif element.name == "textarea":
+            values[name] = element.text
+        elif element.get("type") not in ("checkbox", "radio") or element.has_attr("checked"):
+            values[name] = element.get("value", "")
+    return values
+
+
+def test_saving_the_edit_form_keeps_the_variable_texts_per_language(mode, app):
+    if mode == "gdi_current":
+        pytest.skip("only R8 has variables")
+    data = dataset(mode, factories.Organization())
+    data["variables"] = VARIABLES
+    created, _ = create(data)
+    headers = {"Authorization": factories.SysadminWithToken()["token"]}
+    url = f"/dataset/edit/{created['name']}"
+
+    page = app.get(url, headers=headers)
+    saved = app.post(url, data={**form_values(page.body), "save": ""}, headers=headers, follow_redirects=False)
+
+    assert saved.status_code == 302, saved.body
+    (group,) = helpers.call_action("package_show", {}, id=created["id"])["variables"]
+    (table,) = group["tables"]
+    (column,) = table["columns"]
+    assert group["title_translated"] == {"en": "A group", "nl": "Een groep"}
+    assert table["title_translated"]["en"] == "A table"
+    assert column["title_translated"]["en"] == "The patient's age"
+    assert column["description_translated"]["en"] == "Age in years"

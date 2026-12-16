@@ -408,6 +408,21 @@ def test_variables_nest_table_group_table_and_column(generator):
     )
 
 
+def test_the_variable_texts_are_one_text_per_language(generator):
+    """Without the preset the form shows a language map in a plain text box and saves it as text."""
+    group = dataset_fields(generator, ["healthdcat_r8"])["variables"]
+
+    for path in (
+        ("title_translated",),
+        ("tables", "title_translated"),
+        ("tables", "columns", "title_translated"),
+        ("tables", "columns", "description_translated"),
+    ):
+        text = subfields_of(group, *path)
+        assert text["preset"] == "fluent_text", path
+        assert text["display_snippet"] == "all_languages.html", path
+
+
 def test_related_resource_and_source_keep_the_key_of_the_existing_extras(generator):
     """No backfill: values saved as free extras become field values in place."""
     assert {"related_resource", "source"} <= set(dataset_fields(generator, ["healthdcat_r8"]))

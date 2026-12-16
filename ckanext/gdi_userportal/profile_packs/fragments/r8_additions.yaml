@@ -43,6 +43,8 @@ dataset_fields:
     repeating_subfields:
       - field_name: title_translated
         label: Title
+        preset: fluent_text
+        display_snippet: all_languages.html
         help_text: Title of the variable group in each language.
 
       - field_name: tables
@@ -51,6 +53,8 @@ dataset_fields:
         repeating_subfields:
           - field_name: title_translated
             label: Title
+            preset: fluent_text
+            display_snippet: all_languages.html
             help_text: Title of the table in each language.
 
           - field_name: keyword
@@ -73,10 +77,14 @@ dataset_fields:
 
               - field_name: title_translated
                 label: Title
+                preset: fluent_text
+                display_snippet: all_languages.html
                 help_text: Title of the column in each language.
 
               - field_name: description_translated
                 label: Description
+                preset: fluent_text
+                display_snippet: all_languages.html
                 help_text: Description of the column in each language.
 
               - field_name: datatype
